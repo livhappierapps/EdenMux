@@ -55,7 +55,8 @@
       },
       "ios": {
         "simulator": false
-      }
+      },
+      "autoIncrement": true
     }
   },
   "submit": {
@@ -65,9 +66,7 @@
         "releaseStatus": "draft",
         "changesNotSentForReview": false
       },
-      "ios": {
-        "ascAppId": "6761677068"
-      }
+      "ios": {}
     }
   }
 }
