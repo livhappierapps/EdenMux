@@ -2,7 +2,7 @@
   "cli": {
     "version": ">= 14.0.0",
     "promptToConfigurePushNotifications": false,
-    "appVersionSource": "local"
+    "appVersionSource": "remote"
   },
   "build": {
     "development": {
@@ -22,7 +22,22 @@
       "node": "22.22.0",
       "env": {
         "NPM_CONFIG_IGNORE_SCRIPTS": "true",
-        "EXPO_PUBLIC_DOMAIN": "eden-mux--LivHappierApps.replit.app"
+        "EXPO_PUBLIC_DOMAIN": "edenmux-api.onrender.com"
+      },
+      "android": {
+        "buildType": "apk"
+      },
+      "ios": {
+        "simulator": false
+      }
+    },
+    "ios-device": {
+      "distribution": "internal",
+      "channel": "preview",
+      "node": "22.22.0",
+      "env": {
+        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+        "EXPO_PUBLIC_DOMAIN": "edenmux-api.onrender.com"
       },
       "android": {
         "buildType": "apk"
@@ -36,14 +51,15 @@
       "node": "22.22.0",
       "env": {
         "NPM_CONFIG_IGNORE_SCRIPTS": "true",
-        "EXPO_PUBLIC_DOMAIN": "eden-mux--LivHappierApps.replit.app"
+        "EXPO_PUBLIC_DOMAIN": "edenmux-api.onrender.com"
       },
       "android": {
         "buildType": "app-bundle"
       },
       "ios": {
         "simulator": false
-      }
+      },
+      "autoIncrement": true
     }
   },
   "submit": {
@@ -53,9 +69,7 @@
         "releaseStatus": "draft",
         "changesNotSentForReview": false
       },
-      "ios": {
-        "ascAppId": "6761677068"
-      }
+      "ios": {}
     }
   }
 }
