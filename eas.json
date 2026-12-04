@@ -21,7 +21,8 @@
       "channel": "preview",
       "node": "22.22.0",
       "env": {
-        "NPM_CONFIG_IGNORE_SCRIPTS": "true"
+        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+        "EXPO_PUBLIC_DOMAIN": "edenmux-api.onrender.com"
       },
       "android": {
         "buildType": "apk"
@@ -35,7 +36,8 @@
       "channel": "preview",
       "node": "22.22.0",
       "env": {
-        "NPM_CONFIG_IGNORE_SCRIPTS": "true"
+        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+        "EXPO_PUBLIC_DOMAIN": "edenmux-api.onrender.com"
       },
       "android": {
         "buildType": "apk"
@@ -48,7 +50,8 @@
       "channel": "production",
       "node": "22.22.0",
       "env": {
-        "NPM_CONFIG_IGNORE_SCRIPTS": "true"
+        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+        "EXPO_PUBLIC_DOMAIN": "edenmux-api.onrender.com"
       },
       "android": {
         "buildType": "app-bundle"
