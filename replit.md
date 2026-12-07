@@ -6,6 +6,42 @@ EdenMux is a mobile terminal emulator for iOS, Android, and web, built with Expo
 
 ---
 
+## Current Status (2026-12-07): read this first
+
+### PR #4 (`cleanup/consolidate-pipeline`) is open and not merged
+Liv has to review it before it's merged or deployed.
+- **Removed:**
+  - The Replit agent skills folder (`.agents/skills`): 773 files and about 172,000 lines of third-party files that weren't used.
+  - `skills-lock.json`, the agent metadata file, `railway.toml` and two stale memory notes.
+  - The hard-coded Replit host in `eas.json` and in CORS. CORS now reads the `ALLOWED_ORIGINS` env var.
+  - Eight unused dependencies, including `@replit/connectors-sdk`.
+- **APK download proxy:** consolidated into one hardened file, `server/apkDownload.ts`. It compares the secret in constant time, rate-limits each IP, only redirects to expo.dev `.apk` URLs, and sends `no-store` and `no-referrer` headers.
+- **APK link error, root cause:** the old code swallowed the real error and only reported "not available". It now returns a specific reason: `token_missing`, `token_rejected`, `project_not_found`, `eas_unreachable`, `eas_error` or `no_apk`. No `EXPO_TOKEN` was ever set on the Replit server, so the proxy could never have worked there. Any Expo token set later should be checked to make sure it's still valid.
+- **Build:** one command, `npm run build:apk` (`scripts/build-apk.sh`). It's mirrored by `.github/workflows/eas-build.yml`.
+- **Other PRs:** PR #2 is redundant with PR #4. PR #3 (`build-prep/eas-ios-device`, the branch Render currently deploys from) conflicts with PR #4. Both are flagged for Liv to close.
+
+### Security patches and pins (commit 2a4be36 on PR #4)
+- **Fixes for denial-of-service bugs (attacks that can knock the server offline):** `ws` 8.23.1, `body-parser` 2.4.0 (via override) and `http-proxy-middleware` 3.0.11.
+- **EAS CLI pinned to version 25:** `eas.json` sets `cli.version` to `>= 25.0.0 < 26.0.0`, and builds run with `npx eas-cli@25`.
+- **Node 22.23.5 on all three EAS profiles (development, preview and production):** also set in `.nvmrc` and in `engines` (22.x).
+- **Expo packages:** `expo` ~54.0.38, `expo-asset` ~12.0.14 and `react-native-keyboard-controller` 1.18.5. Stay on SDK 54 and do NOT upgrade to SDK 57/58 yet.
+- **Terminal shell closed in code:** the server refuses every connection (close code 4503), and `shellMode` is forced off.
+- **Admin routes:** `/api/admin/config` and `/api/eden/daily-dump` now require the admin secret (`server/adminAuth.ts`) and return 403 without it.
+- **Checks:** `tsc` is clean, `test:apk` passes 3/3, `test:shell` passes 6/6, and expo-doctor passes 18/18.
+
+### Live Replit deployment
+- The shell hole was patched in `server/shell.ts` and `server/config.ts`, and the app was republished on Dec 7, 2026 (deployment `0040927d-712d-4097-ad94-511fb39153e8`).
+- Replit stays running as the fallback until Render is verified end to end: login, lockout and the APK connection.
+
+### Open items
+1. **Secret rotation (Liv's job):** she rotates `SESSION_SECRET`, `ADMIN_SECRET`, `XAI_API_KEY`, `ELEVENLABS_API_KEY`, `REVENUECAT_SECRET_KEY` and `REVENUECAT_API_KEY` in Replit's Secrets tab, then republishes. None of them have been rotated yet. The Replit agent can't set secrets.
+2. **Render deploy is failing:** the `edenmux-api` service has no database (`DATABASE_URL` isn't set), and it deploys from PR #3's branch with no health check. The plan is to export the Replit production database (including the lockout columns), move it to Neon, and then point Render at it.
+3. **APK build:** build it from PR #4's branch (`cleanup/consolidate-pipeline`) once Render is up, NOT from `main`.
+4. **Domain:** the renewal for `livhappierapps.com` (registered through Replit with Name.com) is coming due. The registration expires Jan 6, 2027.
+
+---
+
+
 ## User Preferences
 
 - Communication style: Simple, everyday language — no jargon.
