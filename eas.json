@@ -5,6 +5,16 @@
     "appVersionSource": "remote"
   },
   "build": {
+    "base": {
+      "node": "22.22.0",
+      "env": {
+        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
+        "EXPO_PUBLIC_DOMAIN": "edenmux-api.onrender.com"
+      },
+      "ios": {
+        "simulator": false
+      }
+    },
     "development": {
       "developmentClient": true,
       "distribution": "internal",
@@ -16,48 +26,22 @@
         "simulator": false
       }
     },
-    "preview": {
+    "ios-device": {
+      "extends": "base",
       "distribution": "internal",
       "channel": "preview",
-      "node": "22.22.0",
-      "env": {
-        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
-        "EXPO_PUBLIC_DOMAIN": "edenmux-api.onrender.com"
-      },
       "android": {
         "buildType": "apk"
-      },
-      "ios": {
-        "simulator": false
       }
     },
-    "ios-device": {
-      "distribution": "internal",
-      "channel": "preview",
-      "node": "22.22.0",
-      "env": {
-        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
-        "EXPO_PUBLIC_DOMAIN": "edenmux-api.onrender.com"
-      },
-      "android": {
-        "buildType": "apk"
-      },
-      "ios": {
-        "simulator": false
-      }
+    "preview": {
+      "extends": "ios-device"
     },
     "production": {
+      "extends": "base",
       "channel": "production",
-      "node": "22.22.0",
-      "env": {
-        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
-        "EXPO_PUBLIC_DOMAIN": "edenmux-api.onrender.com"
-      },
       "android": {
         "buildType": "app-bundle"
-      },
-      "ios": {
-        "simulator": false
       },
       "autoIncrement": true
     }
