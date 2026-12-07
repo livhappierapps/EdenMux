@@ -19,11 +19,10 @@
  * ADMIN_SECRET.
  */
 import type { Express, Request, Response } from "express";
-import { timingSafeEqual, createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { rateLimit } from "express-rate-limit";
 import { requireAuth } from "./auth";
+import { adminRateLimit, hasAdminSecret } from "./adminAuth";
 
 const EAS_GRAPHQL_URL = "https://api.expo.dev/graphql";
 const BUILDS_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -88,26 +87,6 @@ export function isTrustedApkUrl(raw: string | null | undefined): raw is string {
   } catch {
     return false;
   }
-}
-
-/** Constant-time string compare (hashes first so lengths never leak). */
-function safeEqual(a: string, b: string): boolean {
-  const ha = createHash("sha256").update(a).digest();
-  const hb = createHash("sha256").update(b).digest();
-  return timingSafeEqual(ha, hb);
-}
-
-function hasAdminSecret(req: Request): boolean {
-  const expected = process.env.ADMIN_SECRET;
-  if (!expected) return false;
-  const header = req.headers["x-admin-secret"];
-  const candidate =
-    typeof header === "string"
-      ? header
-      : typeof req.query["secret"] === "string"
-        ? (req.query["secret"] as string)
-        : "";
-  return candidate.length > 0 && safeEqual(candidate, expected);
 }
 
 /** One EAS query serves both the APK lookup and the admin overview. */
@@ -232,15 +211,6 @@ function handleFailure(res: Response, err: unknown, tag: string): void {
   res.status(500).json({ available: false, error: "Unexpected error.", reason: "eas_error" });
 }
 
-const dlRateLimit = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: Number.parseInt(process.env.DL_RATE_LIMIT_MAX ?? "", 10) || 30,
-  standardHeaders: "draft-7",
-  legacyHeaders: false,
-  message: { error: "Too many requests. Please wait a moment and try again." },
-  skip: () => process.env.NODE_ENV === "test",
-});
-
 async function redirectToLatestApk(res: Response): Promise<void> {
   try {
     const build = await fetchLatestApkBuild();
@@ -253,7 +223,7 @@ async function redirectToLatestApk(res: Response): Promise<void> {
 }
 
 export function registerApkDownload(app: Express): void {
-  app.get("/api/dl/apk/info", dlRateLimit, async (_req, res) => {
+  app.get("/api/dl/apk/info", adminRateLimit, async (_req, res) => {
     try {
       const b = await fetchLatestApkBuild();
       res.json({ available: true, buildId: b.id, buildProfile: b.buildProfile, createdAt: b.createdAt });
@@ -262,7 +232,7 @@ export function registerApkDownload(app: Express): void {
     }
   });
 
-  app.get("/api/dl/apk", dlRateLimit, async (req, res) => {
+  app.get("/api/dl/apk", adminRateLimit, async (req, res) => {
     if (hasAdminSecret(req)) {
       await redirectToLatestApk(res);
       return;
@@ -273,7 +243,7 @@ export function registerApkDownload(app: Express): void {
     });
   });
 
-  app.get("/api/admin/builds", dlRateLimit, async (req, res) => {
+  app.get("/api/admin/builds", adminRateLimit, async (req, res) => {
     if (!hasAdminSecret(req)) {
       res.status(403).json({ error: "Forbidden" });
       return;

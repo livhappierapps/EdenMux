@@ -25,7 +25,9 @@ if [[ ! "$DOMAIN" =~ ^[A-Za-z0-9.-]+(:[0-9]+)?$ ]]; then
   echo "Refusing odd EXPO_PUBLIC_DOMAIN value." >&2; exit 1
 fi
 
-if command -v eas >/dev/null 2>&1; then EAS=(eas); else EAS=(npx --yes eas-cli@25); fi
+# Pin to eas-cli v25 (eas.json cli.version is ">= 25.0.0 < 26.0.0").
+# Always use npx so a newer global install cannot slip in.
+EAS=(npx --yes eas-cli@25)
 
 echo "Building Android '$PROFILE' APK for API host: $DOMAIN"
 "${EAS[@]}" env:create "$PROFILE" --name EXPO_PUBLIC_DOMAIN --value "$DOMAIN" \

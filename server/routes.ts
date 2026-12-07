@@ -10,6 +10,7 @@ import { initConfigDB, handleGetConfig, handleSetConfig } from "./config";
 import { handleOtaStatus } from "./ota";
 import { attachShellWebSocket } from "./shell";
 import { registerApkDownload } from "./apkDownload";
+import { adminRateLimit, requireAdminSecret, warnIfAdminSecretWeak } from "./adminAuth";
 
 // IP-based rate limiter for unauthenticated auth endpoints.
 // Configurable via RATE_LIMIT_WINDOW_MS and RATE_LIMIT_MAX_REQUESTS env vars.
@@ -38,15 +39,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
   await initAuthDB();
   await initResetTokens();
   await initConfigDB();
+  warnIfAdminSecretWeak();
 
   app.post("/api/eden/chat", requireAuth, handleEdenChat);
   app.get("/api/eden/moderation/:deviceId", handleGetModeration);
-  app.post("/api/eden/daily-dump", handleDailyDump);
+  app.post("/api/eden/daily-dump", adminRateLimit, requireAdminSecret, handleDailyDump);
   app.post("/api/eden/speak", requireAuth, handleEdenSpeak);
   app.post("/api/eden/transcribe", requireAuth, handleEdenTranscribe);
 
   app.get("/api/config", handleGetConfig);
-  app.post("/api/admin/config", handleSetConfig);
+  app.post("/api/admin/config", adminRateLimit, requireAdminSecret, handleSetConfig);
 
   app.get("/api/ota/status", handleOtaStatus);
 
