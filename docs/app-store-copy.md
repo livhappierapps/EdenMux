@@ -133,7 +133,7 @@ Use `app/screenshot-studio.tsx` to generate App Store-ready compositions on devi
 
 **Demo Account (required — Apple reviewers will use this):**
 - Email: `apple.review@edenmux.com`
-- Password: `EdenReview2026!`
+- Password: provided separately to Apple (not stored in this repo)
 
 **What the demo account unlocks:**
 - The demo account has extended access (invite-code `_p` tier) — it gets all themes and Core Unlock features (unlimited Eden messages, voice, chat history) without purchasing.

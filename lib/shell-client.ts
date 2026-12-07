@@ -67,7 +67,10 @@ export class ShellClient {
         this.connected = false;
         this._clearPing();
         this.opts.onDisconnect();
-        if (!this.dead && event.code !== 4401) {
+        if (event.code === 4503) {
+          this.opts.onData('\r\nRemote shell is unavailable until isolated execution is configured. Use the local terminal.\r\n');
+        }
+        if (!this.dead && ![4400, 4401, 4403, 4503].includes(event.code)) {
           this.reconnectTimer = setTimeout(() => this.connect(), 3000);
         }
       };

@@ -13,6 +13,7 @@
     "server:prod": "NODE_ENV=production node server_dist/index.js",
     "test:smoke": "node scripts/health-smoke.mjs",
     "test:eden-entitlement": "node --import tsx --test server/revenuecat.test.ts",
+    "test:apk": "node --import tsx --test server/apkDownload.test.ts",
     "test:shell": "node --import tsx --test server/shell.test.ts",
     "start": "npx expo start",
     "check:themes": "tsx scripts/check-theme-assets.ts",
@@ -20,7 +21,9 @@
     "lint:fix": "npx expo lint --fix",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "update:rollback": "eas update:republish --destination-channel production --group",
+    "build:apk": "bash scripts/build-apk.sh",
+    "typecheck": "tsc --noEmit",
+    "update:rollback": "npx --yes eas-cli@25 update:republish --destination-channel production --group",
     "version:bump": "node scripts/version-bump.js",
     "version:bump:minor": "node scripts/version-bump.js minor",
     "version:bump:major": "node scripts/version-bump.js major",
@@ -31,22 +34,18 @@
     "@expo-google-fonts/jetbrains-mono": "^0.4.1",
     "@expo/vector-icons": "^15.0.3",
     "@react-native-async-storage/async-storage": "2.2.0",
-    "@replit/connectors-sdk": "^0.4.1",
     "@replit/revenuecat-sdk": "^5.0.0",
-    "@stardazed/streams-text-encoding": "^1.0.2",
     "@tanstack/react-query": "^5.83.0",
     "@types/bcryptjs": "^2.4.6",
     "@types/jsonwebtoken": "^9.0.10",
     "@types/pg": "^8.20.0",
-    "@types/qrcode": "^1.5.6",
     "@types/ws": "^8.18.1",
-    "@ungap/structured-clone": "^1.3.0",
     "babel-preset-expo": "~54.0.12",
     "bcryptjs": "^3.0.3",
-    "expo": "~54.0.37",
+    "expo": "~54.0.38",
     "expo-apple-authentication": "^8.0.8",
     "expo-application": "~7.0.8",
-    "expo-asset": "~12.0.13",
+    "expo-asset": "~12.0.14",
     "expo-av": "^16.0.8",
     "expo-blur": "~15.0.8",
     "expo-clipboard": "^8.0.8",
@@ -73,18 +72,16 @@
     "expo-updates": "~29.0.20",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.1",
-    "http-proxy-middleware": "^3.0.7",
+    "http-proxy-middleware": "3.0.11",
     "jose": "^6.2.3",
     "jsonwebtoken": "^9.0.3",
     "node-pty": "^1.1.0",
-    "otplib": "^13.4.0",
     "pg": "^8.16.3",
-    "qrcode": "^1.5.4",
     "react": "19.1.0",
     "react-dom": "19.1.0",
     "react-native": "0.81.5",
     "react-native-gesture-handler": "~2.28.0",
-    "react-native-keyboard-controller": "1.20.6",
+    "react-native-keyboard-controller": "1.18.5",
     "react-native-purchases": "^10.7.0",
     "react-native-purchases-ui": "^10.7.0",
     "react-native-reanimated": "~4.1.1",
@@ -95,9 +92,7 @@
     "react-native-web": "^0.21.0",
     "react-native-worklets": "0.5.1",
     "tsx": "^4.20.6",
-    "ws": "^8.20.0",
-    "zod": "^3.24.2",
-    "zod-validation-error": "^3.4.0"
+    "ws": "8.23.1"
   },
   "devDependencies": {
     "@babel/core": "^7.29.7",
@@ -105,7 +100,6 @@
     "@types/express": "^5.0.0",
     "@types/react": "~19.1.10",
     "babel-plugin-react-compiler": "^19.0.0-beta-e993439-20250117",
-    "eas-cli": "^25.0.0",
     "eslint": "^9.39.5",
     "eslint-config-expo": "~10.0.0",
     "patch-package": "^8.0.0",
@@ -116,7 +110,9 @@
     "node-forge": "^1.3.4",
     "tar": "^7.5.16",
     "postcss": "^8.5.10",
-    "uuid": "^11.1.1"
+    "uuid": "^11.1.1",
+    "body-parser": ">=2.4.0",
+    "ws": "$ws"
   },
   "pnpm": {
     "overrides": {
@@ -137,7 +133,13 @@
       "qs": "^6.16.0",
       "shell-quote": "^1.12.0",
       "tar": "^7.5.22",
-      "yaml@2.6.0": "^2.8.3"
+      "yaml@2.6.0": "^2.8.3",
+      "body-parser": ">=2.4.0",
+      "ws": "8.23.1",
+      "http-proxy-middleware": "3.0.11"
     }
+  },
+  "engines": {
+    "node": "22.x"
   }
 }

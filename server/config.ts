@@ -102,6 +102,9 @@ export async function handleGetConfig(_req: Request, res: Response) {
     );
     const stored = result.rows[0]?.config ?? {};
     const merged = deepMerge(DEFAULT_CONFIG as unknown as Record<string, unknown>, stored) as unknown as AppConfig;
+    // Stored flags cannot re-enable the shared backend PTY while execution
+    // isolation is unavailable.
+    merged.features.shellMode = false;
     res.json(merged);
   } catch (e) {
     const errorType = e instanceof Error ? e.name : "UnknownError";
@@ -111,16 +114,12 @@ export async function handleGetConfig(_req: Request, res: Response) {
 }
 
 export async function handleSetConfig(req: Request, res: Response) {
-  const adminSecret = process.env.ADMIN_SECRET;
-  const provided = req.header("x-admin-secret");
-
-  if (!adminSecret || provided !== adminSecret) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-
   const body = req.body as Partial<AppConfig>;
   if (!body || typeof body !== "object") {
     return res.status(400).json({ error: "Invalid config body" });
+  }
+  if (body.features?.shellMode === true) {
+    return res.status(409).json({ error: "Remote shell requires an isolated execution service." });
   }
 
   try {
@@ -129,6 +128,9 @@ export async function handleSetConfig(req: Request, res: Response) {
     );
     const existing = current.rows[0]?.config ?? {};
     const updated = deepMerge(existing, body);
+    const features = (updated.features as Record<string, unknown> | undefined) ?? {};
+    features.shellMode = false;
+    updated.features = features;
 
     await pool.query(
       "UPDATE app_config SET config = $1::jsonb, updated_at = NOW() WHERE id = 1",

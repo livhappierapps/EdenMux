@@ -104,34 +104,24 @@ push an OTA update instead — no version bump required:
 eas update --channel production --platform all --message "describe the fix"
 ```
 
-## Rolling back a bad OTA update
+## Android preview APK (sideloading / Samsung test devices)
 
-If a published OTA update causes a regression, re-publish the last known-good
-update group in seconds — no native rebuild required.
-
-**Step 1 — find the previous good group ID**
-
-Open the EAS Dashboard and copy the Update Group ID of the last good release:
-https://expo.dev/accounts/livhappierapps/projects/edenmux/updates
-
-Group IDs look like: `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
-
-**Step 2 — republish that group to production**
+One entrypoint — `npm run build:apk` (same script runs from the manual
+"Android APK (EAS)" GitHub workflow):
 
 ```bash
-npm run update:rollback -- <previous-group-id>
+EXPO_TOKEN=... EXPO_PUBLIC_DOMAIN=edenmux-api.onrender.com npm run build:apk
 ```
 
-This runs `eas update:republish --destination-channel production --group <previous-group-id>`.
-EAS immediately promotes the old bundle to the `production` channel; users
-receive it on their next OTA check (typically within minutes).
+`EXPO_PUBLIC_DOMAIN` (API host, no scheme) is stored as an EAS environment
+variable for the profile's environment; it is not hard-coded in `eas.json`.
+When the build finishes, the server's download proxy serves it:
 
-**Step 3 — verify**
+- `GET /api/dl/apk` — 302 to the newest finished `preview` APK on expo.dev.
+  Needs `?secret=<ADMIN_SECRET>` (or `x-admin-secret` header) or a logged-in app JWT.
+- `GET /api/dl/apk/info` — `{available, buildId, ...}`; on failure returns a
+  `reason` (`token_missing`, `token_rejected`, `project_not_found`, `no_apk`, ...).
+- `GET /api/admin/builds` — admin-only EAS build overview.
 
-Confirm the EAS Dashboard shows the republished group as the active update on
-the `production` channel, then monitor crash/error rates to confirm stability.
-
-**Step 4 — follow up**
-
-Fix the regression in a feature branch, test it thoroughly, then push a new
-OTA (`eas update ...`) once the fix is validated.
+Server env: `EXPO_TOKEN` (required), `ADMIN_SECRET`, optional `EAS_PROJECT_ID`
+(defaults to app.json) and `APK_BUILD_PROFILE` (default `preview`).

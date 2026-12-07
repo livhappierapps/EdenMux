@@ -10,7 +10,7 @@ const app = express();
 const log = console.log;
 
 function setupTrustProxy(app: express.Application) {
-  // Both Replit and Railway sit exactly one reverse-proxy hop in front of the
+  // The hosting platforms (Render, Replit) sit exactly one reverse-proxy hop in front of the
   // container. Trusting that single hop lets Express resolve req.ip from the
   // X-Forwarded-For header set by the platform proxy rather than using the
   // proxy socket address (which would collapse all users into one rate-limit
@@ -31,17 +31,21 @@ function setupCors(app: express.Application) {
 
     // Replit deployment domains (auto-set by Replit in the deployed environment)
     if (process.env.REPLIT_DOMAINS) {
-      process.env.REPLIT_DOMAINS.split(",").forEach((d) => {
+      process.env.REPLIT_DOMAINS.split(",").forEach((d: string) => {
         origins.add(`https://${d.trim()}`);
       });
     }
 
-    // Stable production URL — hardcoded so it works even on external hosting
-    // where REPLIT_DOMAINS is absent. Update this if the backend ever moves.
-    origins.add("https://eden-mux--LivHappierApps.replit.app");
+    // Extra allowed origins (comma-separated, no trailing slash).
+    if (process.env.ALLOWED_ORIGINS) {
+      process.env.ALLOWED_ORIGINS.split(",")
+        .map((o: string) => o.trim().replace(/\/$/, ""))
+        .filter(Boolean)
+        .forEach((o: string) => origins.add(o));
+    }
 
     // APP_PUBLIC_URL env var for self-declared production origin
-    // (set this as a secret when deploying externally, e.g. on Railway)
+    // (set this when deploying externally, e.g. https://edenmux-api.onrender.com)
     if (process.env.APP_PUBLIC_URL) {
       origins.add(process.env.APP_PUBLIC_URL.replace(/\/$/, ""));
     }

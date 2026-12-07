@@ -434,12 +434,6 @@ export async function handleGetModeration(req: Request, res: Response) {
 }
 
 export async function handleDailyDump(req: Request, res: Response) {
-  const adminSecret = process.env.ADMIN_SECRET;
-  const provided = req.header("x-admin-secret");
-  if (!adminSecret || provided !== adminSecret) {
-    return res.status(401).json({ error: "Unauthorized" });
-  }
-
   try {
     const memories = await pool.query(
       "SELECT owner_id, device_id FROM eden_verified_memories"
