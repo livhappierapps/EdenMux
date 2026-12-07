@@ -1,22 +1,10 @@
 ---
 name: EAS build sandbox workaround
-description: How to run `eas build` from Replit when the sandbox blocks git write ops, plus known pitfalls that silently break EAS builds.
+description: Known pitfalls that silently break EAS builds, plus how to read EAS logs. (Replit-sandbox workarounds removed: builds now run from GitHub Actions, see .github/workflows/eas-build.yml.)
 ---
 
-## The sandbox problem
-Replit's sandbox blocks all write operations to `/home/runner/workspace/.git/*`, including `.git/index.lock` created by EAS CLI during project archiving.
-
-## The fix
-```bash
-cp /home/runner/workspace/.git/index /tmp/eas-idx
-GIT_INDEX_FILE=/tmp/eas-idx EXPO_TOKEN=$EXPO_TOKEN \
-  ./node_modules/.bin/eas build --platform android --profile preview \
-  --non-interactive --no-wait
-```
-
-**Why it works:** EAS writes the lock at `${GIT_INDEX_FILE}.lock` = `/tmp/eas-idx.lock`, which the sandbox allows.
-
-**Use `--no-wait`** — without it the CLI hangs indefinitely waiting for the build to finish, causing a 2-minute tool timeout. Submit with `--no-wait` and poll EAS GraphQL separately for status.
+## Running builds
+Use the manual GitHub Actions workflow `.github/workflows/eas-build.yml` (always `--no-wait`; poll status separately).
 
 ## EAS GraphQL status query (correct schema)
 ```bash
@@ -55,18 +43,6 @@ EAS Android builds crashed deterministically with `npm error Exit handler never 
 4. Submit build — EAS runs `pnpm install` instead of `npm ci`, which succeeds
 
 **Going forward:** Use `pnpm install` instead of `npm install` for all local dependency management. The project now uses pnpm as its package manager.
-
-### pnpm binary path on this Replit
-`/nix/store/61lr9izijvg30pcribjdxgjxvh3bysp4-pnpm-10.26.1/bin/pnpm`
-
-When running pnpm via code_execution (not bash tool), include node binary in PATH:
-```js
-const nodeBin = '/nix/store/s7awkfc4pym4zj139fsxrjs5xwf5hhnd-nodejs-24.13.0-wrapped/bin';
-const pnpmBin = '/nix/store/61lr9izijvg30pcribjdxgjxvh3bysp4-pnpm-10.26.1/bin/pnpm';
-spawn(pnpmBin, ['install', '--no-frozen-lockfile', '--ignore-scripts'], {
-  env: { HOME: '/home/runner', PATH: `${nodeBin}:/home/runner/workspace/node_modules/.bin:/usr/bin:/bin`, PNPM_HOME: '/home/runner/.pnpm' }
-});
-```
 
 ## Known silent killers of EAS builds (all produce UNKNOWN_ERROR in Prebuild)
 

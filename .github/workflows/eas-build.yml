@@ -1,16 +1,12 @@
-# Manual only. Requires the EXPO_TOKEN repository secret (do not commit it).
-# Default profile is ios-device (internal distribution to a registered iPhone).
-# production is for a later App Store / TestFlight submission and is not
-# approved from this workflow alone. First-time iOS credentials may need an
-# interactive Apple sign-in (`eas credentials` or a one-time local
-# `eas build --platform ios --profile ios-device`); --non-interactive will
-# fail until those credentials exist on the livhappierapps Expo account.
+# The ONE build entry point for EdenMux (manual only; never runs on push/PR).
+# Needs the EXPO_TOKEN repository secret (Expo account: livhappierapps).
+# This workflow only builds. It never runs `eas submit` (no TestFlight, no store).
 #
-# EXPO_PUBLIC_DOMAIN is intentionally unset in eas.json. The previous
-# eden-mux--LivHappierApps.replit.app host is suspended. Set that env in
-# the chosen EAS profile once a new API host exists, then re-run this
-# workflow. Until then a native build will compile, but the app throws
-# "EXPO_PUBLIC_DOMAIN is not set" at runtime.
+# Profiles (eas.json): ios-device = internal install on a registered iPhone /
+# sideload APK; production = store build (consumes build credits).
+# Both talk to the Render API (edenmux-api.onrender.com). First-time iOS
+# credentials may need one interactive Apple sign-in (`eas credentials`);
+# --non-interactive fails until they exist on the livhappierapps Expo account.
 name: EAS Build
 
 on:
@@ -32,7 +28,6 @@ on:
         type: choice
         options:
           - ios-device
-          - preview
           - production
 
 jobs:
@@ -47,10 +42,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # pnpm version comes from package.json "packageManager" (pnpm@9.15.9).
+      # Passing a different `version:` here makes pnpm/action-setup fail.
       - name: Setup pnpm
         uses: pnpm/action-setup@v4
-        with:
-          version: 10.26.1
 
       - name: Setup Node
         uses: actions/setup-node@v4
