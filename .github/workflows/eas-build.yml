@@ -1,0 +1,26 @@
+# Manual only. Requires the EXPO_TOKEN repository secret (never commit it).
+# Runs the same entrypoint as `npm run build:apk` (scripts/build-apk.sh).
+name: Android APK (EAS)
+
+on:
+  workflow_dispatch:
+    inputs:
+      domain:
+        description: API host baked into the app (no scheme)
+        required: false
+        default: edenmux-api.onrender.com
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Build APK on EAS
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+          EXPO_PUBLIC_DOMAIN: ${{ inputs.domain }}
+        run: bash scripts/build-apk.sh

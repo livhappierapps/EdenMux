@@ -21,29 +21,29 @@
       "channel": "preview",
       "node": "22.22.0",
       "env": {
-        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
-        "EXPO_PUBLIC_DOMAIN": "eden-mux--LivHappierApps.replit.app"
+        "NPM_CONFIG_IGNORE_SCRIPTS": "true"
       },
       "android": {
         "buildType": "apk"
       },
       "ios": {
         "simulator": false
-      }
+      },
+      "environment": "preview"
     },
     "production": {
       "channel": "production",
       "node": "22.22.0",
       "env": {
-        "NPM_CONFIG_IGNORE_SCRIPTS": "true",
-        "EXPO_PUBLIC_DOMAIN": "eden-mux--LivHappierApps.replit.app"
+        "NPM_CONFIG_IGNORE_SCRIPTS": "true"
       },
       "android": {
         "buildType": "app-bundle"
       },
       "ios": {
         "simulator": false
-      }
+      },
+      "environment": "production"
     }
   },
   "submit": {
