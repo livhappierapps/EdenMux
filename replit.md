@@ -428,7 +428,7 @@ Last full scan attempt: **2026-10-16** — dependency and SAST scans completed; 
 - **No ORM**: The DB layer is raw `pg.Pool`. Do not add drizzle or any ORM back.
 - **Auth is JWT**: No session cookies. Clients send `Authorization: Bearer <token>`. The correct endpoint for verifying a stored token is `POST /api/auth/verify`.
 - **Eden API key**: Stored in env as `Eden` (alias for `XAI_API_KEY`). The code checks both: `process.env.XAI_API_KEY || process.env.Eden`.
-- **Demo account**: `apple.review@edenmux.com` / `EdenReview2026!` | Invite code: `Friends&Fam!`
+- **Demo account**: `apple.review@edenmux.com`
 - **Google Play**: Not supported by Replit's publishing. iOS only via Expo Launch.
 - **server/storage.ts** and **shared/schema.ts**: Deleted. Do not recreate.
 - **Password-reset link base URL**: `server/auth.ts` builds reset URLs using `APP_PUBLIC_URL` (full URL, e.g. `https://edenmux.replit.app`) when set — this is the stable production base. Without it, the code falls back to `REPLIT_DOMAINS` (deployed stable domain) then `REPLIT_DEV_DOMAIN` (ephemeral dev domain). Set `APP_PUBLIC_URL` as a Replit secret to the production domain once deployed so reset emails always point to the live app.
