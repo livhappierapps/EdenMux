@@ -1,6 +1,8 @@
 # Releasing EdenMux
 
-Follow these steps **in order** before every App Store / Play Store submission.
+Follow these steps **in order** before every App Store submission.
+EdenMux ships only through the iOS App Store. The APK is not a distribution
+channel (Liv's decision, Dec 23, 2026).
 Skipping or reordering steps — especially tagging before the check — will break
 the guard and may result in App Store Connect rejecting the build.
 
@@ -25,11 +27,11 @@ git commit -m "chore: bump version to $(node -p "require('./app.json').expo.vers
 # 4. Tag the release (AFTER the check passes)
 git tag v$(node -p "require('./app.json').expo.version")
 
-# 5. Build for both platforms
-eas build --profile production --platform all
+# 5. Build for iOS
+eas build --profile production --platform ios
 
-# 6. Submit to App Store Connect + Play Console
-eas submit --profile production --platform all
+# 6. Submit to App Store Connect
+eas submit --profile production --platform ios
 ```
 
 ## What `version:bump` updates
@@ -51,8 +53,8 @@ version to **1.0.1**. The backend startup migration raises an older stored
 
 Roll out the change in this order:
 
-1. Build and submit app version 1.0.1 to both stores.
-2. Wait until the update is available to users in both stores.
+1. Build and submit app version 1.0.1 to the App Store.
+2. Wait until the update is available to users in the App Store.
 3. Deploy the backend that removes URL-token authentication and raises the
    minimum-version floor.
 
@@ -101,13 +103,19 @@ If the change is JS/assets only and the native runtime version hasn't changed,
 push an OTA update instead — no version bump required:
 
 ```bash
-eas update --channel production --platform all --message "describe the fix"
+eas update --channel production --platform ios --message "describe the fix"
 ```
 
-## Android preview APK (sideloading / Samsung test devices)
+## Android test build: internal test build only (Liv's phone), never distributed
 
-One entrypoint — `npm run build:apk` (same script runs from the manual
-"Android APK (EAS)" GitHub workflow):
+The APK is **not** a distribution channel. It exists only on Liv's personal phone
+for her own testing. It is never published, never linked, and never offered to
+users. Do not upload it anywhere public, do not post its expo.dev link, and do
+not submit Android builds to Google Play.
+
+To make an internal test build, use `npm run build:apk`
+(`scripts/build-apk.sh`), or the manual, internal-only "Android APK (EAS)"
+GitHub workflow:
 
 ```bash
 EXPO_TOKEN=... EXPO_PUBLIC_DOMAIN=edenmux-api.onrender.com npm run build:apk
@@ -115,13 +123,12 @@ EXPO_TOKEN=... EXPO_PUBLIC_DOMAIN=edenmux-api.onrender.com npm run build:apk
 
 `EXPO_PUBLIC_DOMAIN` (API host, no scheme) is stored as an EAS environment
 variable for the profile's environment; it is not hard-coded in `eas.json`.
-When the build finishes, the server's download proxy serves it:
 
-- `GET /api/dl/apk` — 302 to the newest finished `preview` APK on expo.dev.
-  Needs `?secret=<ADMIN_SECRET>` (or `x-admin-secret` header) or a logged-in app JWT.
-- `GET /api/dl/apk/info` — `{available, buildId, ...}`; on failure returns a
-  `reason` (`token_missing`, `token_rejected`, `project_not_found`, `no_apk`, ...).
-- `GET /api/admin/builds` — admin-only EAS build overview.
+When the build finishes, download the APK from the EAS dashboard
+(https://expo.dev/accounts/livhappierapps/projects/edenmux/builds) while signed
+in to the Expo account, and install it on Liv's phone only.
 
-Server env: `EXPO_TOKEN` (required), `ADMIN_SECRET`, optional `EAS_PROJECT_ID`
-(defaults to app.json) and `APK_BUILD_PROFILE` (default `preview`).
+The old download proxy (`/api/dl/apk`, `/api/dl/apk/info`, `/api/admin/builds`)
+is no longer part of the public server. It is kept as internal-only tooling in
+`tools/internal/apk-download/` and must never be deployed or linked. The server
+returns 404 for those paths.

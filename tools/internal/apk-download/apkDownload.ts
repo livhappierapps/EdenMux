@@ -1,4 +1,10 @@
 /**
+ * INTERNAL-ONLY TOOLING. Never deploy, never mount on the public server,
+ * never link or share. Liv's decision (Dec 23, 2026): the APK is not a
+ * distribution channel; any APK lives only on Liv's personal phone for her
+ * own testing. This module was removed from server/ (it used to be
+ * server/apkDownload.ts, registered in server/routes.ts).
+ *
  * APK download proxy + EAS build status — the single module behind
  *   GET /api/dl/apk        (302 redirect to the newest preview APK)
  *   GET /api/dl/apk/info   (is an APK available? which build?)
@@ -21,8 +27,8 @@
 import type { Express, Request, Response } from "express";
 import fs from "node:fs";
 import path from "node:path";
-import { requireAuth } from "./auth";
-import { adminRateLimit, hasAdminSecret } from "./adminAuth";
+import { requireAuth } from "../../../server/auth";
+import { adminRateLimit, hasAdminSecret } from "../../../server/adminAuth";
 
 const EAS_GRAPHQL_URL = "https://api.expo.dev/graphql";
 const BUILDS_CACHE_TTL_MS = 5 * 60 * 1000;
