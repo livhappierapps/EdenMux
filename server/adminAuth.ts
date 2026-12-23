@@ -1,5 +1,5 @@
 /**
- * Shared admin-secret checks used by the download proxy and admin HTTP routes.
+ * Shared admin-secret checks used by the admin HTTP routes (and the internal-only APK tooling in tools/internal/apk-download).
  * The secret value is never logged or returned.
  */
 import { timingSafeEqual, createHash } from "node:crypto";
@@ -60,7 +60,7 @@ function parsePosInt(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n > 0 ? n : fallback;
 }
 
-/** Shared per-IP limiter for admin HTTP routes (config, daily-dump, APK). */
+/** Shared per-IP limiter for admin HTTP routes (config, daily-dump). DL_RATE_LIMIT_MAX is kept for backward compatibility with existing env config. */
 export const adminRateLimit = rateLimit({
   windowMs: parsePosInt(process.env.RATE_LIMIT_WINDOW_MS, 900_000),
   max: parsePosInt(process.env.DL_RATE_LIMIT_MAX ?? process.env.RATE_LIMIT_MAX_REQUESTS, 30),

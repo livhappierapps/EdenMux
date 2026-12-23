@@ -2,11 +2,14 @@
 
 ## Overview
 
-EdenMux is a mobile terminal emulator for iOS, Android, and web, built with Expo SDK 54 / React Native and an Express.js backend. Its primary goal is to provide a robust terminal experience with an integrated AI assistant named Eden, powered by Grok (xAI) and ElevenLabs for voice I/O. Key features include a real Linux shell via WebSocket, a client-side terminal engine, multi-session tabs, Apple Sign-In, themed UI, and in-app purchases. The project targets the iOS App Store as its primary deployment.
+EdenMux is a mobile terminal emulator for iOS (it ships only through the iOS App Store; Android builds are internal test builds for Liv's phone only), built with Expo SDK 54 / React Native and an Express.js backend. Its primary goal is to provide a robust terminal experience with an integrated AI assistant named Eden, powered by Grok (xAI) and ElevenLabs for voice I/O. Key features include a real Linux shell via WebSocket, a client-side terminal engine, multi-session tabs, Apple Sign-In, themed UI, and in-app purchases. The project targets the iOS App Store as its primary deployment.
 
 ---
 
 ## Current Status (2026-12-07): read this first
+
+### APK decision (2026-12-23)
+Liv decided the APK is not a distribution channel. EdenMux ships only through the iOS App Store. Any APK exists only on Liv's personal phone for her own testing: never published, linked, or offered to users. The APK download proxy and its admin build overview were removed from the public server and kept as internal-only tooling in `tools/internal/apk-download/`.
 
 ### PR #4 (`cleanup/consolidate-pipeline`) is open and not merged
 Liv has to review it before it's merged or deployed.
@@ -15,9 +18,9 @@ Liv has to review it before it's merged or deployed.
   - `skills-lock.json`, the agent metadata file, `railway.toml` and two stale memory notes.
   - The hard-coded Replit host in `eas.json` and in CORS. CORS now reads the `ALLOWED_ORIGINS` env var.
   - Eight unused dependencies, including `@replit/connectors-sdk`.
-- **APK download proxy:** consolidated into one hardened file, `server/apkDownload.ts`. It compares the secret in constant time, rate-limits each IP, only redirects to expo.dev `.apk` URLs, and sends `no-store` and `no-referrer` headers.
+- **APK download proxy (since Dec 23, 2026: internal-only, moved to `tools/internal/apk-download/apkDownload.ts` and no longer mounted on the server):** consolidated into one hardened file, `server/apkDownload.ts`. It compares the secret in constant time, rate-limits each IP, only redirects to expo.dev `.apk` URLs, and sends `no-store` and `no-referrer` headers.
 - **APK link error, root cause:** the old code swallowed the real error and only reported "not available". It now returns a specific reason: `token_missing`, `token_rejected`, `project_not_found`, `eas_unreachable`, `eas_error` or `no_apk`. No `EXPO_TOKEN` was ever set on the Replit server, so the proxy could never have worked there. Any Expo token set later should be checked to make sure it's still valid.
-- **Build:** one command, `npm run build:apk` (`scripts/build-apk.sh`). It's mirrored by `.github/workflows/eas-build.yml`.
+- **Build:** one command, `npm run build:apk` (`scripts/build-apk.sh`). It's mirrored by `.github/workflows/eas-build.yml`. Since Dec 23, 2026 this is an internal test build for Liv's phone only, never distributed.
 - **Other PRs:** PR #2 is redundant with PR #4. PR #3 (`build-prep/eas-ios-device`, the branch Render currently deploys from) conflicts with PR #4. Both are flagged for Liv to close.
 
 ### Security patches and pins (commit 2a4be36 on PR #4)
@@ -31,12 +34,12 @@ Liv has to review it before it's merged or deployed.
 
 ### Live Replit deployment
 - The shell hole was patched in `server/shell.ts` and `server/config.ts`, and the app was republished on Dec 7, 2026 (deployment `0040927d-712d-4097-ad94-511fb39153e8`).
-- Replit stays running as the fallback until Render is verified end to end: login, lockout and the APK connection.
+- Replit stays running as the fallback until Render is verified end to end: login and lockout (the APK is internal-only since Dec 23, 2026).
 
 ### Open items
 1. **Secret rotation (Liv's job):** she rotates `SESSION_SECRET`, `ADMIN_SECRET`, `XAI_API_KEY`, `ELEVENLABS_API_KEY`, `REVENUECAT_SECRET_KEY` and `REVENUECAT_API_KEY` in Replit's Secrets tab, then republishes. None of them have been rotated yet. The Replit agent can't set secrets.
 2. **Render deploy is failing:** the `edenmux-api` service has no database (`DATABASE_URL` isn't set), and it deploys from PR #3's branch with no health check. The plan is to export the Replit production database (including the lockout columns), move it to Neon, and then point Render at it.
-3. **APK build:** build it from PR #4's branch (`cleanup/consolidate-pipeline`) once Render is up, NOT from `main`.
+3. **APK build:** internal test build for Liv's phone only, never distributed. Build it from PR #4's branch (`cleanup/consolidate-pipeline`) once Render is up, NOT from `main`.
 4. **Domain:** the renewal for `livhappierapps.com` (registered through Replit with Name.com) is coming due. The registration expires Jan 6, 2027.
 
 ---
@@ -330,8 +333,8 @@ Last full scan attempt: **2026-10-16** — dependency and SAST scans completed; 
 - **Task #6 (Public Archive Exposure)** — all ZIP archives deleted from `assets/` and root; `/api/dl/mdb` unauthenticated download route removed; `.zip` filter middleware added to both dev and prod static handlers.
 - **Task #7 (Public Shell RCE)** — `/ws/shell` WebSocket now requires a valid JWT (`token` query param); PTY never spawns for unauthenticated connections; session IDs scoped per-user to prevent cross-user hijacking.
 - **Task #9 (OTA updates)** — `expo-updates` configured; EAS channel `preview` wired to build profile; `/api/ota/status` endpoint added.
-- **Task #10 (APK download link)** — `/api/dl/apk` route always redirects to latest FINISHED EAS Android build (10-min cache, 503 if none ready).
-- **Task #12 (Minimum version gate)** — app reads `config.app.minimumVersion` on launch; outdated builds see a full-screen update prompt with APK download button instead of the app.
+- **Task #10 (APK download link)** — `/api/dl/apk` route always redirects to latest FINISHED EAS Android build (10-min cache, 503 if none ready). Removed from the public server Dec 23, 2026; code kept in `tools/internal/apk-download/`.
+- **Task #12 (Minimum version gate)** — app reads `config.app.minimumVersion` on launch; outdated builds see a full-screen update prompt with an update button instead of the app (iOS: App Store; the old non-iOS APK download button was removed Dec 23, 2026).
 - **Metro watcher crash fixed** — `metro.config.js` blockList extended to cover `.local/secondary_skills/.tmp-*` paths.
 - **TypeScript**: `npx tsc --noEmit --skipLibCheck` → 0 errors.
 - **E2E**: Landing page 200, `/api/config` valid JSON, bad login → 401, empty register → 400, no crash loop.
