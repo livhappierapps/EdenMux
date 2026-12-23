@@ -67,6 +67,7 @@ async function fetchChannelStatus(
 
   const resp = await fetch(EAS_GRAPHQL_URL, {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${token}`,
@@ -120,24 +121,11 @@ async function getChannelData(token: string): Promise<Record<string, ChannelStat
     return cachedChannelData;
   }
 
-  const results = await Promise.allSettled(
-    CHANNELS.map((ch) => fetchChannelStatus(token, ch))
-  );
-
+  // A failed lookup throws, so the caller reports an error. It must not be
+  // cached or shown as "never published".
+  const results = await Promise.all(CHANNELS.map((ch) => fetchChannelStatus(token, ch)));
   const data: Record<string, ChannelStatus> = {};
-  for (let i = 0; i < CHANNELS.length; i++) {
-    const ch = CHANNELS[i];
-    const r = results[i];
-    if (r.status === "fulfilled") {
-      data[ch] = r.value;
-    } else {
-      data[ch] = {
-        channelId: null,
-        latestUpdate: null,
-        neverPublished: true,
-      };
-    }
-  }
+  CHANNELS.forEach((ch, i) => { data[ch] = results[i]; });
 
   cachedChannelData = data;
   cacheExpiresAt = now + 5 * 60 * 1000;

@@ -1,11 +1,27 @@
-import { ScrollView, View, Text, StyleSheet, Linking } from 'react-native';
-import { Stack } from 'expo-router';
+import { ScrollView, View, Text, StyleSheet, Linking, Alert, Pressable } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { Stack, router } from 'expo-router';
+
+function openLink(url: string) {
+  Linking.openURL(url).catch(() => {
+    Alert.alert('Could not open link', 'No app could open this link: ' + url);
+  });
+}
 
 export default function PrivacyPolicy() {
+  const insets = useSafeAreaInsets();
   return (
     <>
       <Stack.Screen options={{ title: 'Privacy Policy', headerShown: false }} />
-      <ScrollView style={s.page} contentContainerStyle={s.container}>
+      <ScrollView style={s.page} contentContainerStyle={[s.container, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 40 }]}>
+        <Pressable
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+          hitSlop={12}
+          accessibilityRole="button"
+        >
+          <Text style={s.link}>‹ Back</Text>
+        </Pressable>
         <View style={s.hero}>
           <Text style={s.logo}>Eden<Text style={s.accent}>Mux</Text></Text>
           <Text style={s.tag}>PRIVACY POLICY</Text>
@@ -18,13 +34,13 @@ export default function PrivacyPolicy() {
         </View>
 
         <Text style={s.h2}>1. Who We Are</Text>
-        <Text style={s.p}>EdenMux is an independently developed application created by a solo developer. Questions can be directed to <Text style={s.link} onPress={() => Linking.openURL('mailto:Oblivionhappier@icloud.com')}>Oblivionhappier@icloud.com</Text>.</Text>
+        <Text style={s.p}>EdenMux is an independently developed application created by a solo developer. Questions can be directed to <Text style={s.link} onPress={() => openLink('mailto:Oblivionhappier@icloud.com')}>Oblivionhappier@icloud.com</Text>.</Text>
 
         <Text style={s.h2}>2. Information We Collect</Text>
         <Text style={s.p}>We collect the minimum information needed to provide the app&apos;s features:</Text>
         <Text style={s.li}>• <Text style={s.bold}>Account information</Text> — Email address, optional username, and a securely hashed password (never stored in plain text). Apple Sign-In provides only an anonymous identifier unless you choose to share your email.</Text>
         <Text style={s.li}>• <Text style={s.bold}>Device identifier</Text> — A randomly generated device ID stored locally and sent with Eden requests to maintain moderation status and, for Core Unlock, conversation memory. It is not linked to your real identity.</Text>
-        <Text style={s.li}>• <Text style={s.bold}>Terminal session data</Text> — iOS terminal activity stays in the app. Android and web shell input and output are sent to our server for real-time execution; we do not automatically send that activity to Eden or third-party AI services.</Text>
+        <Text style={s.li}>• <Text style={s.bold}>Terminal session data</Text> — iOS terminal activity stays in the app. We do not automatically send that activity to Eden or third-party AI services.</Text>
         <Text style={s.li}>• <Text style={s.bold}>Messages to Eden</Text> — Sent to our server and forwarded to xAI Grok to generate a response. Core Unlock conversation history is stored on our server for Eden memory; free-tier messages are not stored on our server after the response.</Text>
         <Text style={s.li}>• <Text style={s.bold}>Voice input</Text> — With Core Unlock and microphone permission, recorded audio is sent to our server and forwarded to ElevenLabs Scribe for transcription. We do not retain the audio after transcription.</Text>
 
@@ -44,10 +60,10 @@ export default function PrivacyPolicy() {
 
         <Text style={s.h2}>5. Third-Party Services</Text>
         <Text style={s.li}>• <Text style={s.bold}>Apple Sign In</Text> — We receive only a unique Apple user identifier and, if you choose, your email address.</Text>
-        <Text style={s.li}>• <Text style={s.bold}>xAI (Grok)</Text> — Your messages are transmitted to xAI&apos;s API to generate Eden&apos;s responses. See <Text style={s.link} onPress={() => Linking.openURL('https://x.ai/privacy')}>x.ai/privacy</Text>.</Text>
-        <Text style={s.li}>• <Text style={s.bold}>ElevenLabs</Text> — Eden response text is sent for text-to-speech, and voice recordings are sent for Scribe transcription. See <Text style={s.link} onPress={() => Linking.openURL('https://elevenlabs.io/privacy')}>elevenlabs.io/privacy</Text>.</Text>
-        <Text style={s.li}>• <Text style={s.bold}>RevenueCat</Text> — Manages in-app purchase entitlements. See <Text style={s.link} onPress={() => Linking.openURL('https://www.revenuecat.com/privacy')}>revenuecat.com/privacy</Text>.</Text>
-        <Text style={s.li}>• <Text style={s.bold}>Resend</Text> — Receives your email address and one-time password-reset link to deliver reset emails. See <Text style={s.link} onPress={() => Linking.openURL('https://resend.com/legal/privacy-policy')}>resend.com privacy policy</Text>.</Text>
+        <Text style={s.li}>• <Text style={s.bold}>xAI (Grok)</Text> — Your messages are transmitted to xAI&apos;s API to generate Eden&apos;s responses. See <Text style={s.link} onPress={() => openLink('https://x.ai/privacy')}>x.ai/privacy</Text>.</Text>
+        <Text style={s.li}>• <Text style={s.bold}>ElevenLabs</Text> — Eden response text is sent for text-to-speech, and voice recordings are sent for Scribe transcription. See <Text style={s.link} onPress={() => openLink('https://elevenlabs.io/privacy')}>elevenlabs.io/privacy</Text>.</Text>
+        <Text style={s.li}>• <Text style={s.bold}>RevenueCat</Text> — Manages in-app purchase entitlements. See <Text style={s.link} onPress={() => openLink('https://www.revenuecat.com/privacy')}>revenuecat.com/privacy</Text>.</Text>
+        <Text style={s.li}>• <Text style={s.bold}>Resend</Text> — Receives your email address and one-time password-reset link to deliver reset emails. See <Text style={s.link} onPress={() => openLink('https://resend.com/legal/privacy-policy')}>resend.com privacy policy</Text>.</Text>
 
         <Text style={s.h2}>6. Data Storage and Security</Text>
         <Text style={s.p}>Account passwords are stored on our server as bcrypt hashes. Mobile authentication tokens use OS secure storage when available, with app-storage fallback; the web app uses app storage. Theme and app preferences are stored locally.</Text>
@@ -67,7 +83,7 @@ export default function PrivacyPolicy() {
         <Text style={s.h2}>11. Contact Us</Text>
         <View style={s.contact}>
           <Text style={s.p}>EdenMux — Privacy Inquiries</Text>
-          <Text style={s.link} onPress={() => Linking.openURL('mailto:Oblivionhappier@icloud.com')}>Oblivionhappier@icloud.com</Text>
+          <Text style={s.link} onPress={() => openLink('mailto:Oblivionhappier@icloud.com')}>Oblivionhappier@icloud.com</Text>
         </View>
 
         <Text style={s.footer}>© 2026 EdenMux · All rights reserved</Text>

@@ -2,6 +2,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { Stack } from "expo-router";
 import * as SplashScreen from "expo-splash-screen";
 import React, { useEffect } from "react";
+import { ActivityIndicator, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { useFonts, JetBrainsMono_400Regular, JetBrainsMono_700Bold } from "@expo-google-fonts/jetbrains-mono";
@@ -33,7 +34,11 @@ function AppGate() {
   const { isLoaded, isUpdateRequired } = useAppConfig();
 
   if (!isLoaded) {
-    return null;
+    return (
+      <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: '#1a1015' }}>
+        <ActivityIndicator size="large" color="#e8a0b4" />
+      </View>
+    );
   }
 
   if (isUpdateRequired) {

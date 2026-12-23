@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View, Text, StyleSheet, Platform, ActivityIndicator, Pressable,
   Image, TextInput, ScrollView, KeyboardAvoidingView,
@@ -8,7 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '@/lib/auth-context';
 import { useEden } from '@/lib/eden-context';
-import { getApiUrl } from '@/lib/query-client';
+import { getApiUrl, fetchWithTimeout } from '@/lib/query-client';
 import { useTheme, useTerminalColors } from '@/lib/theme-context';
 
 const monoFont = Platform.select({
@@ -57,7 +57,7 @@ function formatCountdown(ms: number): string {
   return `${minutes}m ${seconds}s`;
 }
 
-function BanScreen({ banUntil, permanent }: { banUntil: string | null; permanent: boolean }) {
+function BanScreen({ banUntil, permanent, onExpired }: { banUntil: string | null; permanent: boolean; onExpired: () => void }) {
   const { theme } = useTheme();
   const tc = useTerminalColors();
   const insets = useSafeAreaInsets();
@@ -70,10 +70,10 @@ function BanScreen({ banUntil, permanent }: { banUntil: string | null; permanent
     const interval = setInterval(() => {
       const left = Math.max(0, new Date(banUntil).getTime() - Date.now());
       setRemaining(left);
-      if (left <= 0) clearInterval(interval);
+      if (left <= 0) { clearInterval(interval); onExpired(); }
     }, 1000);
     return () => clearInterval(interval);
-  }, [banUntil, permanent]);
+  }, [banUntil, permanent, onExpired]);
 
   return (
     <View style={StyleSheet.absoluteFill}>
@@ -100,11 +100,6 @@ function BanScreen({ banUntil, permanent }: { banUntil: string | null; permanent
             </Text>
           </>
         )}
-        {!permanent && remaining <= 0 && (
-          <Text style={[banStyles.hint, { fontFamily: monoFont, color: tc.textMuted }]}>
-            Your time is up. You may sign in again. Please be kind.
-          </Text>
-        )}
       </View>
     </View>
   );
@@ -124,28 +119,45 @@ function EmailAuthForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const switchMode = (next: 'login' | 'register' | 'forgot') => {
     clearAuthError();
     setEmail(''); setPassword(''); setUsername(''); setConfirmPw(''); setAccessCode(''); setShowCode(false);
     setForgotSent(false);
+    setFormError(null);
     setMode(next);
   };
 
   const handleForgotSubmit = async () => {
-    if (loading || !email.trim()) return;
+    if (loading) return;
+    setFormError(null);
+    if (!email.trim()) {
+      setFormError('Enter your email address to get a reset link.');
+      return;
+    }
     setLoading(true);
     try {
       const base = getApiUrl();
       const url = new URL('/api/auth/forgot-password', base).toString();
-      await fetch(url, {
+      const res = await fetchWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'expo-platform': Platform.OS },
         body: JSON.stringify({ email: email.trim() }),
       });
+      if (res.status === 429) {
+        setFormError('Too many reset requests. Please wait a bit and try again.');
+        return;
+      }
+      if (!res.ok && res.status !== 404) {
+        setFormError('Could not send the reset link right now. Please try again later.');
+        return;
+      }
       setForgotSent(true);
-    } catch {
-      setForgotSent(true);
+    } catch (e: any) {
+      setFormError(e?.name === 'TimeoutError'
+        ? 'The server took too long to respond. Please try again.'
+        : 'Network error. Please check your connection and try again.');
     } finally {
       setLoading(false);
     }
@@ -153,8 +165,27 @@ function EmailAuthForm() {
 
   const handleSubmit = async () => {
     if (loading) return;
-    if (!email.trim() || !password.trim()) return;
-    if (mode === 'register' && password !== confirmPw) return;
+    setFormError(null);
+    if (!email.trim() && !password.trim()) {
+      setFormError('Enter your email and password.');
+      return;
+    }
+    if (!email.trim()) {
+      setFormError('Enter your email.');
+      return;
+    }
+    if (!password.trim()) {
+      setFormError('Enter your password.');
+      return;
+    }
+    if (mode === 'register' && !confirmPw) {
+      setFormError('Confirm your password.');
+      return;
+    }
+    if (mode === 'register' && password !== confirmPw) {
+      setFormError("Passwords don't match.");
+      return;
+    }
     setLoading(true);
     try {
       if (mode === 'login') {
@@ -242,7 +273,7 @@ function EmailAuthForm() {
             </View>
             {password.length > 0 && confirmPw.length > 0 && password !== confirmPw && (
               <Text style={[emailStyles.inlineError, { fontFamily: monoFont, color: tc.error }]}>
-                Passwords don't match.
+                Passwords don&apos;t match.
               </Text>
             )}
           </>
@@ -269,8 +300,8 @@ function EmailAuthForm() {
           </>
         )}
 
-        {authError && (
-          <Text style={[emailStyles.inlineError, { fontFamily: monoFont, color: tc.error }]}>{authError}</Text>
+        {(authError || formError) && (
+          <Text style={[emailStyles.inlineError, { fontFamily: monoFont, color: tc.error }]}>{authError || formError}</Text>
         )}
 
         {mode === 'forgot' && forgotSent ? (
@@ -284,12 +315,11 @@ function EmailAuthForm() {
         ) : (
           <Pressable
             onPress={mode === 'forgot' ? handleForgotSubmit : handleSubmit}
-            disabled={loading || (mode === 'forgot' && !email.trim())}
+            disabled={loading}
             style={({ pressed }) => [
               emailStyles.submitButton,
               { backgroundColor: tc.rose },
               pressed && { opacity: 0.8 },
-              (mode === 'forgot' && !email.trim()) && { opacity: 0.45 },
             ]}
           >
             {loading
@@ -318,14 +348,13 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
   const { theme } = useTheme();
   const tc = useTerminalColors();
   const insets = useSafeAreaInsets();
+  // Which ban has run out. Set by the countdown, so the screen clears by itself.
+  const [expiredBan, setExpiredBan] = useState<string | null>(null);
+  const banUntil = moderation?.banUntil ?? null;
+  const handleBanExpired = useCallback(() => setExpiredBan(banUntil), [banUntil]);
 
-  if (isAuthenticated && moderation?.banned) {
-    const remaining = moderation.banUntil
-      ? Math.max(0, new Date(moderation.banUntil).getTime() - Date.now())
-      : 0;
-    if (moderation.permanent || remaining > 0) {
-      return <BanScreen banUntil={moderation.banUntil} permanent={moderation.permanent} />;
-    }
+  if (isAuthenticated && moderation?.banned && (moderation.permanent || (banUntil && banUntil !== expiredBan))) {
+    return <BanScreen banUntil={banUntil} permanent={moderation.permanent} onExpired={handleBanExpired} />;
   }
 
   if (isLoading) {
@@ -347,9 +376,10 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
   }
 
   const bottomPad = Platform.OS === 'web' ? 34 : insets.bottom;
-  const topPad = Platform.OS === 'web' ? 67 : insets.top;
 
-  if (Platform.OS !== 'ios') {
+  // Email sign-in is also the way in on an Apple device where Apple Sign In isn't
+  // available. Otherwise that screen has no button at all.
+  if (Platform.OS !== 'ios' || !isAppleSignInAvailable) {
     return (
       <View style={StyleSheet.absoluteFill}>
         <View style={[StyleSheet.absoluteFillObject, { backgroundColor: theme.uiBackground }]} />
@@ -389,18 +419,7 @@ export default function AuthGate({ children }: { children: React.ReactNode }) {
         style={StyleSheet.absoluteFillObject}
       />
       <View style={[styles.bottom, { paddingBottom: bottomPad + 8 }]}>
-        {isAppleSignInAvailable ? (
-          <AppleSignInButtonNative onPress={signInWithApple} />
-        ) : (
-          <View style={styles.webFallback}>
-            <Text style={[styles.webFallbackTitle, { fontFamily: titleFont, color: tc.cream }]}>
-              Apple Sign In Required
-            </Text>
-            <Text style={[styles.webFallbackText, { fontFamily: monoFont }]}>
-              Please open EdenMux on your iPhone or iPad.
-            </Text>
-          </View>
-        )}
+        <AppleSignInButtonNative onPress={signInWithApple} />
 
         {authError && (
           <Text style={[styles.errorText, { fontFamily: monoFont, color: tc.error }]}>{authError}</Text>
@@ -424,9 +443,6 @@ const styles = StyleSheet.create({
   scrollContent: { flexGrow: 1, paddingHorizontal: 24, justifyContent: 'center' },
   bottom: { position: 'absolute', left: 0, right: 0, bottom: 0, paddingHorizontal: 28, alignItems: 'center' },
   appleButton: { width: '100%', height: 52, marginBottom: 12 },
-  webFallback: { alignItems: 'center', marginBottom: 12, paddingHorizontal: 8 },
-  webFallbackTitle: { fontSize: 18, marginBottom: 8, letterSpacing: 1 },
-  webFallbackText: { fontSize: 12, color: 'rgba(255,255,255,0.5)', textAlign: 'center', lineHeight: 18 },
   errorText: { fontSize: 12, marginTop: 8, textAlign: 'center' },
   footer: { flexDirection: 'row', alignItems: 'center', gap: 5, marginTop: 10, marginBottom: 12 },
   footerText: { fontSize: 10, color: 'rgba(255,255,255,0.25)' },

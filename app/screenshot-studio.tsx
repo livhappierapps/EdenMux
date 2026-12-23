@@ -392,7 +392,10 @@ export default function ScreenshotStudio() {
 
   const saveScene = useCallback(async (idx: number) => {
     const ref = sceneRefs[idx];
-    if (!ref.current) return;
+    if (!ref.current) {
+      Alert.alert('Not ready', 'This scene is still loading. Try Save again in a moment.');
+      return;
+    }
 
     setSaving(true);
     try {
@@ -424,16 +427,38 @@ export default function ScreenshotStudio() {
     }
   }, []);
 
+  // Only the scene on screen is mounted, so "All" steps through each scene,
+  // waits for it to render, then captures it.
+  const waitForScene = (idx: number) => new Promise<boolean>((resolve) => {
+    setActiveIdx(idx);
+    const started = Date.now();
+    const check = () => {
+      if (sceneRefs[idx].current) {
+        // Give the scene a moment to finish laying out and loading images.
+        setTimeout(() => resolve(true), 400);
+      } else if (Date.now() - started > 5000) {
+        resolve(false);
+      } else {
+        setTimeout(check, 50);
+      }
+    };
+    setTimeout(check, 50);
+  });
+
   const saveAll = useCallback(async () => {
     if (Platform.OS !== 'web') {
       const ok = await requestPermission();
       if (!ok) return;
     }
+    const startIdx = activeIdx;
     setSaving(true);
     let count = 0;
-    for (let i = 0; i < sceneRefs.length; i++) {
+    let failed = 0;
+    let webShareUnavailable = false;
+    for (let i = 0; i < SCENES.length; i++) {
+      const ready = await waitForScene(i);
       const ref = sceneRefs[i];
-      if (!ref.current) continue;
+      if (!ready || !ref.current) { failed++; continue; }
       try {
         const uri = await captureRef(ref, {
           format: 'png',
@@ -443,21 +468,38 @@ export default function ScreenshotStudio() {
         });
         if (Platform.OS === 'web') {
           const canShare = await Sharing.isAvailableAsync();
-          if (canShare) await Sharing.shareAsync(uri, { mimeType: 'image/png' });
+          if (canShare) {
+            await Sharing.shareAsync(uri, { mimeType: 'image/png' });
+            count++;
+          } else {
+            webShareUnavailable = true;
+            failed++;
+          }
         } else {
           await MediaLibrary.saveToLibraryAsync(uri);
           count++;
         }
       } catch {
-        // skip failed scenes
+        failed++;
       }
     }
+    setActiveIdx(startIdx);
     setSaving(false);
     setSavedCount(count);
     if (Platform.OS !== 'web') {
-      Alert.alert('All done!', `${count} screenshots saved to your Camera Roll.\n\nUpload them in App Store Connect under "App Previews and Screenshots".`);
+      if (failed > 0) {
+        Alert.alert('Partly saved', `${count} of ${SCENES.length} screenshots saved to your Camera Roll. ${failed} failed. Try Save on those scenes one at a time.`);
+      } else {
+        Alert.alert('All done!', `${count} screenshots saved to your Camera Roll.\n\nUpload them in App Store Connect under "App Previews and Screenshots".`);
+      }
+    } else if (webShareUnavailable) {
+      Alert.alert('Sharing unavailable', 'This browser could not share files, so the screenshots were not exported.');
+    } else if (failed > 0) {
+      Alert.alert('Partly saved', `${count} of ${SCENES.length} screenshots exported. ${failed} failed.`);
+    } else {
+      Alert.alert('All done!', `${count} screenshots exported.`);
     }
-  }, []);
+  }, [activeIdx]);
 
   const { Scene, label, sublabel, palette } = SCENES[activeIdx];
 
@@ -471,7 +513,7 @@ export default function ScreenshotStudio() {
         paddingTop: (Platform.OS === 'web' ? webTop : insets.top) + 8,
         borderBottomColor: '#2a1a3a',
       }]}>
-        <Pressable testID="screenshot-studio-back" onPress={() => router.back()} style={st.backBtn} hitSlop={12}>
+        <Pressable testID="screenshot-studio-back" onPress={() => { if (router.canGoBack()) router.back(); else router.replace('/'); }} style={st.backBtn} hitSlop={12}>
           <Ionicons name="chevron-back" size={22} color="#b44fde" />
           <Text style={st.backText}>Back</Text>
         </Pressable>

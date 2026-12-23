@@ -31,7 +31,7 @@ This scan assumes:
 
 - Production entry points: `server/index.ts`, `server/routes.ts`, `server/shell.ts`
 - Highest-risk code areas: `server/auth.ts`, `server/eden.ts`, `server/voice.ts`, `server/config.ts`, public download/archive paths
-- Public surfaces: `/api/auth/*`, `/api/eden/*`, `/api/config`, `/api/sys/*`, `/ws/shell`, `/api/dl/mdb`, `/assets/*`
+- Public surfaces: `/api/auth/*`, `/api/eden/*`, `/api/config`, `/api/sys/*`, `/ws/shell`, `/assets/*`
 - Admin surface: `/api/admin/config`
 - Dev-only areas usually to ignore in production: Metro proxy branch in `server/index.ts`, Expo local bundler behavior, development scripts in `package.json`
 
@@ -81,3 +81,13 @@ Required guarantees:
 - No public or weakly protected route may grant shell access or server-side code execution.
 - Privilege-bearing flags must be derived from server-trusted state.
 - Admin and maintenance capabilities must be separated from ordinary user flows and enforced on the server.
+
+## Distribution (Dec 23, 2026)
+
+EdenMux ships only through the iOS App Store. The APK is not a distribution
+channel: any APK exists only on Liv's personal phone for her own testing and is
+never published, linked, or offered to users. The APK download proxy
+(`/api/dl/apk`, `/api/dl/apk/info`, `/api/admin/builds`) was removed from the
+public server and is kept only as internal tooling in
+`tools/internal/apk-download/`, which must never be deployed. No public route,
+page, or store listing may offer or link an Android download.

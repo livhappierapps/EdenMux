@@ -1,4 +1,10 @@
 #!/usr/bin/env bash
+# INTERNAL-ONLY BUILD. The output APK is for Liv's personal phone and her own
+# testing only: never published, never linked, never offered to users.
+# Liv's decision (Dec 23, 2026): the APK is not a distribution channel;
+# EdenMux ships only through the iOS App Store. This script only queues an
+# EAS build; it does not upload, publish, or post a link to the APK.
+#
 # Single entrypoint for building the Android preview APK on EAS.
 #
 #   npm run build:apk            (or: bash scripts/build-apk.sh)
@@ -12,7 +18,8 @@
 #
 # EXPO_PUBLIC_DOMAIN is stored as a plaintext EAS environment variable for the
 # profile's environment (eas.json: "environment"), so it is not hard-coded in
-# the repo. The built APK is then served by GET /api/dl/apk (server/apkDownload.ts).
+# the repo. Download the finished APK from the EAS dashboard (signed in) and
+# install it on Liv's phone only. The old public proxy /api/dl/apk was removed.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

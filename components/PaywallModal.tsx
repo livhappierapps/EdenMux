@@ -6,7 +6,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTerminalColors } from '@/lib/theme-context';
 import { useSubscription, PAID_THEME_IDS } from '@/lib/revenuecat';
-import { CORE_UNLOCK_PRODUCT_ID, BUNDLE_PRODUCT_ID, THEMES } from '@/lib/theme-context';
+import { CORE_UNLOCK_ENTITLEMENT_ID, CORE_UNLOCK_PRODUCT_ID, THEMES } from '@/lib/theme-context';
 import { useTheme } from '@/lib/theme-context';
 
 const monoFont = Platform.select({ ios: 'JetBrainsMono_400Regular', default: 'JetBrainsMono_400Regular' });
@@ -15,14 +15,16 @@ const titleFont = Platform.select({ ios: 'Cinzel_700Bold', default: 'Cinzel_700B
 interface Props {
   visible: boolean;
   onClose: () => void;
+  /** What the user ran into: the daily message limit, or a voice feature. */
+  reason?: 'limit' | 'voice';
   onCoreUnlocked?: () => void;
 }
 
-export default function PaywallModal({ visible, onClose, onCoreUnlocked }: Props) {
+export default function PaywallModal({ visible, onClose, reason = 'limit', onCoreUnlocked }: Props) {
   const tc = useTerminalColors();
   const { unlockThemes } = useTheme();
   const {
-    getPackageForProductId, purchase, restore, isRestoring, unlockedThemeIds,
+    getPackageForProductId, purchase, restore, isRestoring,
   } = useSubscription();
   const insets = useSafeAreaInsets();
   const [purchasing, setPurchasing] = useState(false);
@@ -34,6 +36,7 @@ export default function PaywallModal({ visible, onClose, onCoreUnlocked }: Props
   };
 
   const handleBuyCoreUnlock = async () => {
+    if (purchasing || isRestoring) return;
     const pkg = getPackageForProductId(CORE_UNLOCK_PRODUCT_ID);
     if (!pkg) {
       showStatus('Product not available yet. Try restoring purchases.');
@@ -41,7 +44,11 @@ export default function PaywallModal({ visible, onClose, onCoreUnlocked }: Props
     }
     setPurchasing(true);
     try {
-      await purchase(pkg);
+      const info = await purchase(pkg);
+      if (!(CORE_UNLOCK_ENTITLEMENT_ID in info.entitlements.active)) {
+        showStatus('Your purchase is still being confirmed. If Core stays locked, tap Restore Purchases.');
+        return;
+      }
       showStatus('Core unlocked! Unlimited conversations. ✦');
       onCoreUnlocked?.();
       setTimeout(onClose, 1500);
@@ -53,10 +60,11 @@ export default function PaywallModal({ visible, onClose, onCoreUnlocked }: Props
   };
 
   const handleRestore = async () => {
+    if (purchasing || isRestoring) return;
     try {
       const info = await restore();
       const active = info.entitlements.active ?? {};
-      const hasCoreActive = 'core_unlock' in active;
+      const hasCoreActive = CORE_UNLOCK_ENTITLEMENT_ID in active;
       const nowUnlocked: string[] = [];
       for (const id of PAID_THEME_IDS) {
         const entId = THEMES[id]?.rcEntitlementId;
@@ -89,10 +97,12 @@ export default function PaywallModal({ visible, onClose, onCoreUnlocked }: Props
           </View>
 
           <Text style={[styles.title, { fontFamily: titleFont, color: tc.cream }]}>
-            Daily Limit Reached
+            {reason === 'voice' ? 'Unlock Eden\'s Voice' : 'Daily Limit Reached'}
           </Text>
           <Text style={[styles.subtitle, { fontFamily: monoFont, color: tc.textDim }]}>
-            Free users get 15 conversations per day. Unlock Core for unlimited access — plus all future premium features.
+            {reason === 'voice'
+              ? 'Talking with Eden out loud is part of Core. Unlock it for voice and unlimited conversations — plus all future premium features.'
+              : 'Free users get 15 conversations per day. Unlock Core for unlimited access — plus all future premium features.'}
           </Text>
 
           <View style={[styles.featureList, { borderColor: `${tc.accent}22` }]}>

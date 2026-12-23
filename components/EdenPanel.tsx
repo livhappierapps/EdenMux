@@ -2,22 +2,22 @@ import React, { useState, useRef, useEffect, useCallback } from 'react';
 import {
   View, Text, TextInput, ScrollView, StyleSheet, Pressable,
   Animated, Image, Platform, ActivityIndicator, Switch, Linking, PanResponder,
-  Keyboard,
+  Keyboard, Alert, useWindowDimensions,
 } from 'react-native';
+import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Audio } from 'expo-av';
 import * as FileSystem from 'expo-file-system/legacy';
-import { fetch } from 'expo/fetch';
 import * as Updates from 'expo-updates';
 import { useEden, type EdenMessage } from '@/lib/eden-context';
-import { getApiUrl } from '@/lib/query-client';
-import { useTheme, useTerminalColors } from '@/lib/theme-context';
+import { ApiError, getApiUrl, fetchWithTimeout, requestErrorMessage } from '@/lib/query-client';
+import { useTheme, useTerminalColors, THEMES } from '@/lib/theme-context';
 import { useAuth } from '@/lib/auth-context';
 import { useAppConfig } from '@/lib/app-config-context';
 import ThemeShop from '@/components/ThemeShop';
 import PaywallModal from '@/components/PaywallModal';
-import { useSubscription } from '@/lib/revenuecat';
+import { useSubscription, PAID_THEME_IDS } from '@/lib/revenuecat';
 
 const monoFont = Platform.select({ ios: 'JetBrainsMono_400Regular', default: 'JetBrainsMono_400Regular' });
 const titleFont = Platform.select({ ios: 'Cinzel_700Bold', default: 'Cinzel_700Bold' });
@@ -127,12 +127,19 @@ function SettingsDrawer({
   const { isRestoring } = useSubscription();
   const [codeInput, setCodeInput] = useState('');
   const [codeStatus, setCodeStatus] = useState<'idle' | 'ok' | 'fail'>('idle');
+  const [codeError, setCodeError] = useState('');
   const [codeLoading, setCodeLoading] = useState(false);
   const { currentlyRunning } = Updates.useUpdates();
   const [updateStatus, setUpdateStatus] = useState<'idle' | 'checking' | 'available' | 'downloading' | 'ready' | 'error' | 'current'>('idle');
 
   const handleCheckUpdate = async () => {
     if (updateStatus === 'checking' || updateStatus === 'downloading') return;
+    if (__DEV__ || Platform.OS === 'web' || !Updates.isEnabled) {
+      setUpdateStatus('error');
+      Alert.alert('Updates unavailable', 'Update checks only work in an installed release build of EdenMux.');
+      setTimeout(() => setUpdateStatus('idle'), 3000);
+      return;
+    }
     setUpdateStatus('checking');
     try {
       const checkResult = await Updates.checkForUpdateAsync();
@@ -144,6 +151,7 @@ function SettingsDrawer({
         } else {
           // Rollback-to-embedded or no new bundle — treat as error so user can retry
           setUpdateStatus('error');
+          Alert.alert('Nothing to install', 'The update could not be downloaded, or it is the version you already have. Try again later.');
           setTimeout(() => setUpdateStatus('idle'), 3000);
         }
       } else {
@@ -152,12 +160,15 @@ function SettingsDrawer({
       }
     } catch {
       setUpdateStatus('error');
+      Alert.alert('Update check failed', 'Could not check for or download an update. Check your connection and try again.');
       setTimeout(() => setUpdateStatus('idle'), 3000);
     }
   };
 
   const handleApplyUpdate = async () => {
-    try { await Updates.reloadAsync(); } catch {}
+    try { await Updates.reloadAsync(); } catch {
+      Alert.alert('Restart failed', 'Could not restart to apply the update. Close EdenMux completely and open it again.');
+    }
   };
 
   const updateId = currentlyRunning.updateId
@@ -167,14 +178,20 @@ function SettingsDrawer({
   const handleRedeem = async () => {
     if (!codeInput.trim() || codeLoading) return;
     setCodeLoading(true);
-    const ok = await redeemCode(codeInput.trim());
-    setCodeStatus(ok ? 'ok' : 'fail');
+    const error = await redeemCode(codeInput.trim());
+    setCodeError(error ?? '');
+    setCodeStatus(error ? 'fail' : 'ok');
     setCodeLoading(false);
-    if (ok) setCodeInput('');
+    if (!error) setCodeInput('');
   };
 
   return (
-    <View style={settingsStyles.drawer}>
+    <ScrollView
+      style={{ flex: 1 }}
+      contentContainerStyle={settingsStyles.drawer}
+      keyboardShouldPersistTaps="handled"
+      showsVerticalScrollIndicator={false}
+    >
       <View style={settingsStyles.row}>
         <View style={settingsStyles.textCol}>
           <Text style={[settingsStyles.label, { fontFamily: titleFont, color: tc.cream }]}>Auto-Speak</Text>
@@ -237,7 +254,7 @@ function SettingsDrawer({
         <View style={settingsStyles.textCol}>
           <Text style={[settingsStyles.label, { fontFamily: titleFont, color: tc.cream }]}>Hide Eden</Text>
           <Text style={[settingsStyles.desc, { fontFamily: monoFont, color: tc.textDim }]}>
-            Removes Eden's panel entirely. She'll still appear to warn you before a ban.
+            Fades Eden&apos;s icon and stops her opening on her own. Tap the icon to bring her back any time.
           </Text>
         </View>
         <Switch
@@ -268,10 +285,10 @@ function SettingsDrawer({
 
       <View style={settingsStyles.donationSection}>
         <Text style={[settingsStyles.donationMsg, { fontFamily: monoFont }]}>
-          EdenMux was created by a broke single mother of four, if anyone could use a coffee it's her. :p Want to buy her a coffee?
+          EdenMux was created by a broke single mother of four, if anyone could use a coffee it&apos;s her. :p Want to buy her a coffee?
         </Text>
         <Pressable
-          onPress={() => Linking.openURL('https://cash.app/$OblivionHappier58137')}
+          onPress={() => { Linking.openURL('https://cash.app/$OblivionHappier58137').catch(() => Alert.alert('Could not open link', 'No app could open the Cash App link. You can visit cash.app/$OblivionHappier58137 in your browser.')); }}
           style={({ pressed }) => [
             settingsStyles.donationBar,
             { backgroundColor: `${tc.accent}0d`, borderColor: `${tc.accent}33` },
@@ -287,7 +304,7 @@ function SettingsDrawer({
       <View style={[settingsStyles.divider, { backgroundColor: `${tc.accent}22` }]} />
 
       <Pressable
-        onPress={() => Linking.openURL('mailto:oblivionhappier@icloud.com?subject=EdenMux%20Prayer&body=Hey%2C%20I%20need%20your%20help%20with%20something%20in%20EdenMux...')}
+        onPress={() => { Linking.openURL('mailto:oblivionhappier@icloud.com?subject=EdenMux%20Prayer&body=Hey%2C%20I%20need%20your%20help%20with%20something%20in%20EdenMux...').catch(() => Alert.alert('No mail app found', 'Set up a mail app, or email oblivionhappier@icloud.com directly.')); }}
         style={({ pressed }) => [
           settingsStyles.themesBtn,
           { borderColor: `${tc.accent}40`, backgroundColor: `${tc.accent}0d` },
@@ -296,6 +313,19 @@ function SettingsDrawer({
       >
         <Ionicons name="mail-outline" size={15} color={tc.rose} />
         <Text style={[settingsStyles.themesLabel, { fontFamily: titleFont, color: tc.cream }]}>Contact Developer</Text>
+        <Ionicons name="chevron-forward" size={13} color={tc.textDim} />
+      </Pressable>
+
+      <Pressable
+        onPress={() => router.push('/privacy')}
+        style={({ pressed }) => [
+          settingsStyles.themesBtn,
+          { borderColor: `${tc.accent}40`, backgroundColor: `${tc.accent}0d` },
+          pressed && { opacity: 0.75 },
+        ]}
+      >
+        <Ionicons name="shield-checkmark-outline" size={15} color={tc.rose} />
+        <Text style={[settingsStyles.themesLabel, { fontFamily: titleFont, color: tc.cream }]}>Privacy Policy</Text>
         <Ionicons name="chevron-forward" size={13} color={tc.textDim} />
       </Pressable>
 
@@ -348,7 +378,7 @@ function SettingsDrawer({
               </Pressable>
             </View>
             {codeStatus === 'fail' && (
-              <Text style={[settingsStyles.codeMsg, { fontFamily: monoFont, color: tc.error }]}>That code isn't right.</Text>
+              <Text style={[settingsStyles.codeMsg, { fontFamily: monoFont, color: tc.error }]}>{codeError}</Text>
             )}
             {codeStatus === 'ok' && (
               <Text style={[settingsStyles.codeMsg, { fontFamily: monoFont, color: tc.success }]}>Welcome to the garden. ✦</Text>
@@ -390,8 +420,16 @@ function SettingsDrawer({
           </Pressable>
         )}
       </View>
-    </View>
+    </ScrollView>
   );
+}
+
+function voiceErrorMessage(status: number, fallback: string): string {
+  if (status === 401 || status === 403) return 'Voice needs an active sign-in. Sign out and back in, then try again.';
+  if (status === 413) return 'That recording is too long. Try a shorter one.';
+  if (status === 429) return "That's a lot at once. Wait a minute, then try again.";
+  if (status === 503) return "Eden's voice isn't available right now. She can still read and write.";
+  return fallback;
 }
 
 export default function EdenPanel() {
@@ -406,7 +444,7 @@ export default function EdenPanel() {
   const tc = useTerminalColors();
   const { config } = useAppConfig();
   const { user } = useAuth();
-  const { hasCoreUnlock, unlockedThemeIds, restore } = useSubscription();
+  const { hasCoreUnlock, unlockedThemeIds, restore, isRestoring } = useSubscription();
   const hasCoreAccess = hasCoreUnlock || !!user?._p;
 
   useEffect(() => {
@@ -434,13 +472,21 @@ export default function EdenPanel() {
   const soundRef = useRef<Audio.Sound | null>(null);
   const recordingRef = useRef<Audio.Recording | null>(null);
   const autoSpeakRef = useRef(false);
-  const wasThinkingRef = useRef(false);
-  const messagesRef = useRef(messages);
+  // Goes up each time speech starts or stops, so a slow reply from the voice
+  // service can tell it has been cancelled or replaced.
+  const speechTurnRef = useRef(0);
+  const voiceErrorShownRef = useRef(false);
+  const micBusyRef = useRef(false);
+  const micStartingRef = useRef(false);
+  const isOpenRef = useRef(isOpen);
+  const isThinkingRef = useRef(isThinking);
   const isAutoSpeakRef = useRef(isAutoSpeak);
   const lastEdenMsgIdRef = useRef<string | null>(null);
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const insets = useSafeAreaInsets();
   const keyboardY = useRef(new Animated.Value(0)).current;
+  const [keyboardTop, setKeyboardTop] = useState<number | null>(null);
+  const { height: windowHeight } = useWindowDimensions();
 
   useEffect(() => {
     Animated.spring(expandAnim, {
@@ -455,14 +501,28 @@ export default function EdenPanel() {
     if (isOpen) setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 100);
   }, [messages.length, isOpen]);
 
-  useEffect(() => { messagesRef.current = messages; }, [messages]);
+  useEffect(() => { isThinkingRef.current = isThinking; }, [isThinking]);
   useEffect(() => { isAutoSpeakRef.current = isAutoSpeak; }, [isAutoSpeak]);
   useEffect(() => {
     volumeRef.current = volume;
     soundRef.current?.setVolumeAsync(volume).catch(() => {});
   }, [volume]);
 
-  useEffect(() => { return () => { soundRef.current?.unloadAsync(); recordingRef.current?.stopAndUnloadAsync(); }; }, []);
+  useEffect(() => { return () => {
+    speechTurnRef.current++;
+    soundRef.current?.unloadAsync().catch(() => {});
+    recordingRef.current?.stopAndUnloadAsync().catch(() => {});
+    recordingRef.current = null;
+  }; }, []);
+
+  // The mic must not stay on behind a closed panel, where nothing shows it.
+  useEffect(() => {
+    isOpenRef.current = isOpen;
+    if (isOpen || !recordingRef.current) return;
+    recordingRef.current.stopAndUnloadAsync().catch(() => {});
+    recordingRef.current = null;
+    setIsRecording(false);
+  }, [isOpen]);
 
   useEffect(() => {
     if (isRecording) {
@@ -478,41 +538,24 @@ export default function EdenPanel() {
     }
   }, [isRecording]);
 
+  // Read each new reply aloud, once. Saved history, greetings (handled below)
+  // and error notices are skipped.
   useEffect(() => {
-    if (wasThinkingRef.current && !isThinking) {
-      const shouldSpeak = autoSpeakRef.current || isAutoSpeakRef.current;
-      autoSpeakRef.current = false;
-      if (shouldSpeak && hasCoreAccess) {
-        const lastEden = messagesRef.current.slice().reverse().find(m => m.role === 'eden');
-        if (lastEden) {
-          lastEdenMsgIdRef.current = lastEden.id;
-          setTimeout(() => {
-            const text = lastEden.content;
-            if (text) speakText(text);
-          }, 300);
-        }
-      }
-    }
-    wasThinkingRef.current = isThinking;
-  }, [isThinking, hasCoreAccess]);
-
-  useEffect(() => {
-    const lastEden = messages.slice().reverse().find(m => m.role === 'eden');
-    if (!lastEden || lastEden.id === lastEdenMsgIdRef.current) return;
-    if (isThinking) return;
-    lastEdenMsgIdRef.current = lastEden.id;
-    if (pendingGreeting) return;
-    if (hasCoreAccess && isAutoSpeakRef.current && config.features.voiceInput) {
-      setTimeout(() => {
-        if (lastEden.content) speakText(lastEden.content);
-      }, 400);
+    const last = messages[messages.length - 1];
+    if (isThinking || !last || last.role !== 'eden' || last.id === lastEdenMsgIdRef.current) return;
+    lastEdenMsgIdRef.current = last.id;
+    const askedByVoice = autoSpeakRef.current;
+    autoSpeakRef.current = false;
+    if (pendingGreeting || last.isError || Date.now() - last.timestamp > 10_000) return;
+    if (hasCoreAccess && config.features.voiceInput && (askedByVoice || isAutoSpeakRef.current)) {
+      speakText(last.content, true);
     }
   }, [messages, isThinking, pendingGreeting, hasCoreAccess]);
 
   useEffect(() => {
     if (!pendingGreeting) return;
     const timer = setTimeout(() => {
-      if (hasCoreAccess && isAutoSpeakRef.current && config.features.voiceInput) speakText(pendingGreeting);
+      if (hasCoreAccess && isAutoSpeakRef.current && config.features.voiceInput) speakText(pendingGreeting, true);
       clearPendingGreeting();
     }, 2000);
     return () => clearTimeout(timer);
@@ -521,22 +564,16 @@ export default function EdenPanel() {
   useEffect(() => {
     const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
     const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
-    const onShow = Keyboard.addListener(showEvent, (e) => {
-      Animated.timing(keyboardY, {
-        toValue: -e.endCoordinates.height,
-        duration: Platform.OS === 'ios' ? e.duration || 220 : 180,
-        useNativeDriver: true,
-      }).start();
-    });
-    const onHide = Keyboard.addListener(hideEvent, () => {
-      Animated.timing(keyboardY, { toValue: 0, duration: 180, useNativeDriver: true }).start();
-    });
+    const onShow = Keyboard.addListener(showEvent, (e) => setKeyboardTop(e.endCoordinates.screenY));
+    const onHide = Keyboard.addListener(hideEvent, () => setKeyboardTop(null));
     return () => { onShow.remove(); onHide.remove(); };
   }, []);
 
   const handleSend = async () => {
     const text = input.trim();
     if (!text) return;
+    // Keep the text: Send shows a spinner until Eden has answered the last one.
+    if (isThinking) return;
     if (isAtDailyLimit) { setShowPaywall(true); return; }
     setInput('');
     setShowSettings(false);
@@ -544,115 +581,193 @@ export default function EdenPanel() {
   };
 
   const handleRestore = async () => {
+    if (isRestoring) return;
     try {
       const info = await restore();
       const active = info.entitlements.active ?? {};
       const hasCoreNow = 'core_unlock' in active;
-      if (hasCoreNow) setCoreUnlocked(true);
-    } catch {}
+      const restoredThemes = PAID_THEME_IDS.filter(id => {
+        const entId = THEMES[id]?.rcEntitlementId;
+        return !!entId && entId in active;
+      });
+      if (restoredThemes.length > 0) unlockThemes(restoredThemes);
+      if (hasCoreNow) {
+        setCoreUnlocked(true);
+        Alert.alert('Purchases restored', 'Core access restored. ✦');
+      } else if (restoredThemes.length > 0) {
+        Alert.alert('Purchases restored', `Restored ${restoredThemes.length} theme(s). ✦`);
+      } else {
+        Alert.alert('Nothing to restore', 'No previous purchases were found for this store account.');
+      }
+    } catch {
+      Alert.alert('Restore failed', 'Could not restore purchases. Check your connection and try again.');
+    }
   };
 
   const handleToggle = () => { toggleEden(); if (showSettings) setShowSettings(false); };
 
   const stopSpeaking = async () => {
-    try {
-      if (soundRef.current) {
-        await soundRef.current.stopAsync();
-        await soundRef.current.unloadAsync();
-        soundRef.current = null;
-      }
-    } catch {}
+    speechTurnRef.current++;
+    const sound = soundRef.current;
+    soundRef.current = null;
     setIsSpeaking(false);
+    setIsLoadingVoice(false);
+    try { await sound?.stopAsync(); } catch {}
+    try { await sound?.unloadAsync(); } catch {}
   };
 
-  const speakText = async (text: string) => {
-    if (!text) return;
-    if (isSpeaking) await stopSpeaking();
+  /** `auto` marks speech the user didn't tap for, which must not nag when it fails. */
+  const speakText = async (text: string, auto = false) => {
+    // Switching the audio session to playback would cut off a recording.
+    if (!text || recordingRef.current || micStartingRef.current) return;
+    await stopSpeaking();
+    const turn = ++speechTurnRef.current;
+    const isCurrent = () => speechTurnRef.current === turn;
     setIsLoadingVoice(true);
     try {
-      await Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true, staysActiveInBackground: false });
       const url = new URL('/api/eden/speak', getApiUrl()).toString();
       const speakHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
       if (user?.token) speakHeaders['Authorization'] = `Bearer ${user.token}`;
-      const res = await fetch(url, {
+      const res = await fetchWithTimeout(url, {
         method: 'POST',
         headers: speakHeaders,
         body: JSON.stringify({ text }),
-      });
-      if (!res.ok) throw new Error('Voice request failed');
+      }, 60000);
+      if (!res.ok) throw new ApiError(res.status, voiceErrorMessage(res.status, "Eden's voice could not be played right now. Please try again."));
       const buffer = await res.arrayBuffer();
+      if (!isCurrent()) return;
       const bytes = new Uint8Array(buffer);
       let binary = '';
       const chunkSize = 8192;
       for (let i = 0; i < bytes.length; i += chunkSize) binary += String.fromCharCode(...Array.from(bytes.subarray(i, i + chunkSize)));
-      const base64 = btoa(binary);
       const tempUri = (FileSystem.cacheDirectory ?? '') + 'eden_voice.mp3';
-      await FileSystem.writeAsStringAsync(tempUri, base64, { encoding: FileSystem.EncodingType.Base64 });
-      const { sound } = await Audio.Sound.createAsync({ uri: tempUri }, { shouldPlay: true, volume: volumeRef.current });
+      await FileSystem.writeAsStringAsync(tempUri, btoa(binary), { encoding: FileSystem.EncodingType.Base64 });
+      if (!isCurrent()) return;
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: false, playsInSilentModeIOS: true, staysActiveInBackground: false });
+      const { sound } = await Audio.Sound.createAsync({ uri: tempUri }, { shouldPlay: isCurrent(), volume: volumeRef.current });
+      if (!isCurrent()) { await sound.unloadAsync(); return; }
       soundRef.current = sound;
       setIsSpeaking(true);
       sound.setOnPlaybackStatusUpdate((status) => {
-        if (!status.isLoaded) return;
-        if (status.didJustFinish) { sound.unloadAsync(); soundRef.current = null; setIsSpeaking(false); }
+        if (!status.isLoaded || !status.didJustFinish) return;
+        sound.unloadAsync().catch(() => {});
+        if (soundRef.current === sound) { soundRef.current = null; setIsSpeaking(false); }
       });
-    } catch { setIsSpeaking(false); }
-    finally { setIsLoadingVoice(false); }
+    } catch (e) {
+      if (!isCurrent()) return;
+      setIsSpeaking(false);
+      // Auto-speak runs after every reply. Say why it's silent once, not each time.
+      if (auto && voiceErrorShownRef.current) return;
+      if (auto) voiceErrorShownRef.current = true;
+      Alert.alert('Voice unavailable', requestErrorMessage(e));
+    }
+    finally { if (isCurrent()) setIsLoadingVoice(false); }
   };
 
   const handleSpeak = async () => {
     const lastEden = [...messages].reverse().find(m => m.role === 'eden');
-    if (!lastEden) return;
+    if (!lastEden) {
+      Alert.alert('Nothing to read yet', 'Ask Eden something first, then tap here to hear the reply.');
+      return;
+    }
     if (isSpeaking) { await stopSpeaking(); return; }
+    if (recordingRef.current) {
+      Alert.alert('Still recording', 'Tap the mic to finish your recording first.');
+      return;
+    }
     await speakText(lastEden.content);
   };
 
+  const stopRecording = async () => {
+    const recording = recordingRef.current;
+    recordingRef.current = null;
+    setIsRecording(false);
+    if (!recording) return;
+    setIsTranscribing(true);
+    try {
+      await recording.stopAndUnloadAsync();
+      const uri = recording.getURI();
+      if (!uri) {
+        Alert.alert('Recording failed', 'No audio was captured. Tap the mic and try again.');
+        return;
+      }
+      const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
+      const url = new URL('/api/eden/transcribe', getApiUrl()).toString();
+      const transcribeHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (user?.token) transcribeHeaders['Authorization'] = `Bearer ${user.token}`;
+      const res = await fetchWithTimeout(url, {
+        method: 'POST',
+        headers: transcribeHeaders,
+        body: JSON.stringify({ audio: base64 }),
+      }, 60000);
+      if (!res.ok) {
+        Alert.alert('Voice input failed', voiceErrorMessage(res.status, 'Could not transcribe that recording. Please try again.'));
+        return;
+      }
+      const data = await res.json();
+      const transcribed = (data.text || '').trim();
+      if (!transcribed) {
+        Alert.alert('No speech detected', "Eden couldn't hear anything in that recording. Tap the mic and try again.");
+        return;
+      }
+      if (isThinkingRef.current) {
+        // Eden is still answering, so this can't be sent yet. Don't lose it.
+        setInput(transcribed);
+        return;
+      }
+      if (isAtDailyLimit) {
+        setInput(transcribed);
+        setShowPaywall(true);
+        return;
+      }
+      autoSpeakRef.current = true;
+      void sendMessage(transcribed);
+    } catch (e) {
+      console.error('Mic stop failed.');
+      Alert.alert('Voice input failed', requestErrorMessage(e));
+    } finally {
+      setIsTranscribing(false);
+    }
+  };
+
+  const startRecording = async () => {
+    micStartingRef.current = true;
+    try {
+      const { status, canAskAgain } = await Audio.requestPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Microphone blocked', canAskAgain === false
+          ? 'Microphone access is off for EdenMux. Turn it on in your device Settings to talk to Eden.'
+          : 'Eden needs microphone access to hear you. Allow it when asked, or type your message instead.');
+        return;
+      }
+      if (!isAutoSpeakRef.current) setAutoSpeak(true);
+      // Otherwise Eden's own voice ends up in the recording.
+      await stopSpeaking();
+      await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
+      const { recording } = await Audio.Recording.createAsync(
+        Audio.RecordingOptionsPresets.HIGH_QUALITY
+      );
+      if (!isOpenRef.current) { await recording.stopAndUnloadAsync(); return; }
+      recordingRef.current = recording;
+      setIsRecording(true);
+    } catch {
+      console.error('Mic start failed.');
+      setIsRecording(false);
+      Alert.alert('Microphone unavailable', 'Could not start recording. Check that no other app is using the mic, then try again.');
+    } finally {
+      micStartingRef.current = false;
+    }
+  };
+
   const handleMicPress = async () => {
-    if (isTranscribing) return;
-    if (isRecording) {
-      try {
-        await recordingRef.current?.stopAndUnloadAsync();
-        const uri = recordingRef.current?.getURI();
-        recordingRef.current = null;
-        setIsRecording(false);
-        if (!uri) return;
-        setIsTranscribing(true);
-        const base64 = await FileSystem.readAsStringAsync(uri, { encoding: FileSystem.EncodingType.Base64 });
-        const url = new URL('/api/eden/transcribe', getApiUrl()).toString();
-        const transcribeHeaders: Record<string, string> = { 'Content-Type': 'application/json' };
-        if (user?.token) transcribeHeaders['Authorization'] = `Bearer ${user.token}`;
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: transcribeHeaders,
-          body: JSON.stringify({ audio: base64 }),
-        });
-        const data = await res.json();
-        const transcribed = (data.text || '').trim();
-        if (transcribed) {
-          autoSpeakRef.current = true;
-          wasThinkingRef.current = false;
-          await sendMessage(transcribed);
-        }
-      } catch {
-        console.error('Mic stop failed.');
-      } finally {
-        setIsTranscribing(false);
-      }
-    } else {
-      try {
-        const { status } = await Audio.requestPermissionsAsync();
-        if (status !== 'granted') return;
-        if (!isAutoSpeakRef.current) {
-          setAutoSpeak(true);
-        }
-        await Audio.setAudioModeAsync({ allowsRecordingIOS: true, playsInSilentModeIOS: true });
-        const { recording } = await Audio.Recording.createAsync(
-          Audio.RecordingOptionsPresets.HIGH_QUALITY
-        );
-        recordingRef.current = recording;
-        setIsRecording(true);
-      } catch {
-        console.error('Mic start failed.');
-      }
+    // A second tap while the mic is starting or stopping would run both at once.
+    if (isTranscribing || micBusyRef.current) return;
+    micBusyRef.current = true;
+    try {
+      if (recordingRef.current) await stopRecording();
+      else await startRecording();
+    } finally {
+      micBusyRef.current = false;
     }
   };
 
@@ -660,14 +775,21 @@ export default function EdenPanel() {
     setVolume(v);
   }, []);
 
-  const settingsHeight = 580;
-  const chatHeight = 460;
+  // Keep the whole panel between the status bar and the keyboard: shrink it if
+  // it can't fit, and move it up only as far as the keyboard covers it.
+  const topOffset = Platform.OS === 'web' ? 67 + insets.top + 50 : insets.top + 50;
+  const bottomLimit = (keyboardTop ?? windowHeight - insets.bottom) - 8;
+  const openHeight = Math.max(200, Math.min(showSettings ? 580 : 460, bottomLimit - insets.top - 8));
+  const lift = isOpen ? Math.max(0, topOffset + openHeight - bottomLimit) : 0;
+  useEffect(() => {
+    Animated.timing(keyboardY, { toValue: -lift, duration: 200, useNativeDriver: true }).start();
+  }, [lift, keyboardY]);
+
   const panelWidth = expandAnim.interpolate({ inputRange: [0, 1], outputRange: [52, 300] });
-  const panelHeight = expandAnim.interpolate({ inputRange: [0, 1], outputRange: [52, showSettings ? settingsHeight : chatHeight] });
+  const panelHeight = expandAnim.interpolate({ inputRange: [0, 1], outputRange: [52, openHeight] });
   const panelRadius = expandAnim.interpolate({ inputRange: [0, 1], outputRange: [26, 16] });
   const headerOpacity = expandAnim.interpolate({ inputRange: [0.6, 1], outputRange: [0, 1] });
   const avatarScale = expandAnim.interpolate({ inputRange: [0, 0.5], outputRange: [1, 0], extrapolate: 'clamp' });
-  const topOffset = Platform.OS === 'web' ? 67 + insets.top + 50 : insets.top + 50;
 
   return (
     <>
@@ -741,7 +863,11 @@ export default function EdenPanel() {
                   <Text style={[modeBarStyles.modeBtnText, { fontFamily: monoFont, color: hasCoreAccess && isAutoSpeak ? tc.rose : tc.textDim }]}>Speak</Text>
                 </Pressable>
                 <Pressable
-                  onPress={() => { if (hasCoreAccess) { setAutoSpeak(false); stopSpeaking(); } }}
+                  onPress={() => {
+                    if (hasCoreAccess) { setAutoSpeak(false); stopSpeaking(); }
+                    // Without Core, Eden is already in Type mode; explain instead of doing nothing.
+                    else Alert.alert('Already in Type mode', 'Eden replies in text. Spoken replies need Core, which you can unlock from the Speak button.');
+                  }}
                   style={({ pressed }) => [
                     modeBarStyles.modeBtn,
                     (!hasCoreAccess || !isAutoSpeak) && { backgroundColor: `${tc.accent}1a`, borderColor: `${tc.accent}55` },
@@ -893,6 +1019,7 @@ export default function EdenPanel() {
       <ThemeShop visible={showThemes} onClose={() => setShowThemes(false)} />
       <PaywallModal
         visible={showPaywall}
+        reason={isAtDailyLimit ? 'limit' : 'voice'}
         onClose={() => setShowPaywall(false)}
         onCoreUnlocked={() => { setCoreUnlocked(true); setShowPaywall(false); }}
       />
@@ -973,7 +1100,7 @@ const modeStyles = StyleSheet.create({
 });
 
 const settingsStyles = StyleSheet.create({
-  drawer: { flex: 1, paddingHorizontal: 14, paddingTop: 12, paddingBottom: 8 },
+  drawer: { paddingHorizontal: 14, paddingTop: 12, paddingBottom: 8 },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingVertical: 10 },
   textCol: { flex: 1 },
   label: { fontSize: 12, letterSpacing: 0.8, marginBottom: 4 },

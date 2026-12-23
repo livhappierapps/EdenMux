@@ -1,14 +1,19 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef, useMemo, ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
-import { TerminalSession, TerminalLine, createSession, executeCommand, initHomeDirectory } from './terminal-engine';
+import { TerminalSession, TerminalLine, createSession, executeCommand, initHomeDirectory, rebaseHomePath } from './terminal-engine';
 import { ShellClient } from './shell-client';
 import { stripAnsi, splitLines } from './ansi-strip';
 import { useAuth } from './auth-context';
+import { useAppConfig } from './app-config-context';
 
 const STORAGE_KEY = '@edenmux_sessions';
 const ACTIVE_KEY = '@edenmux_active';
 const SHELL_MODE_KEY = '@edenmux_shell_mode';
+
+// Android refuses to load a saved value over about 2 MB, which would lose every
+// tab at once. Older output is dropped from storage, not from the open screen.
+const MAX_SAVED_LINES = 500;
 
 interface TerminalContextValue {
   sessions: TerminalSession[];
@@ -49,27 +54,27 @@ function reviewIOSCommand(input: string): string | null {
 
   // Commands that are genuinely blocked by Apple 2.5.2
   const blocked: Record<string, string> = {
-    node: "Okay, you absolutely have the right instinct — node is exactly what you'd reach for here. Apple's Guideline 2.5.2 blocks runtime code execution in the sandbox, which means I can't let it through on iOS. Genuinely frustrating. The full Node experience is waiting on Android or PC though. 🌿",
-    nodejs: "node.js is off-limits in Apple's sandbox (Guideline 2.5.2 — no executing code not compiled with the app). Same answer on Android though: full Node, no restrictions.",
-    python: "I love that you went straight for python — that's the right call. Apple draws a hard line at interpreted code execution (Guideline 2.5.2), so this one's sandboxed out on iOS. Not an EdenMux limit — an Apple one. Android has the full python experience.",
-    python3: "python3 falls under Apple's Guideline 2.5.2 — no interpreted runtimes that weren't compiled into the app binary at build time. On Android you'd have it. I can still walk you through python concepts here if that helps.",
-    ruby: "Ruby's blocked by Apple's sandbox rules (2.5.2 — interpreted code execution). The logic you're thinking about is sound though — want me to explain the concept? Or if you're on Android later, it'll work.",
+    node: "Okay, you absolutely have the right instinct — node is exactly what you'd reach for here. Apple's Guideline 2.5.2 blocks runtime code execution in the sandbox, which means I can't let it through on iOS. Genuinely frustrating. That isn't available in EdenMux's sandbox. 🌿",
+    nodejs: "node.js is off-limits in Apple's sandbox (Guideline 2.5.2 — no executing code not compiled with the app). That isn't available in EdenMux's sandbox.",
+    python: "I love that you went straight for python — that's the right call. Apple draws a hard line at interpreted code execution (Guideline 2.5.2), so this one's sandboxed out on iOS. Not an EdenMux limit — an Apple one. That isn't available in EdenMux's sandbox.",
+    python3: "python3 falls under Apple's Guideline 2.5.2 — no interpreted runtimes that weren't compiled into the app binary at build time. It isn't available in EdenMux's sandbox. I can still walk you through python concepts here if that helps.",
+    ruby: "Ruby's blocked by Apple's sandbox rules (2.5.2 — interpreted code execution). The logic you're thinking about is sound though — want me to explain the concept?",
     perl: "Perl won't run here — Apple 2.5.2 covers interpreted scripting runtimes. Same solid instinct, wrong sandbox. I can still help you think through what you're trying to do.",
     lua: "Lua is blocked under Apple's Guideline 2.5.2. Good reach for a lightweight scripting runtime though — that's exactly the right tool for the job in most contexts.",
     php: "PHP requires a runtime Apple won't allow in the sandbox (2.5.2). If you're building something server-side, I can still talk through the logic with you.",
-    eval: "Bold move — and I see exactly what you're trying to do. eval is explicitly covered by Apple 2.5.2 (dynamic code execution is a hard no in the sandbox). Clever angle though. On Android this would work.",
-    ssh: "ssh can't initiate arbitrary TCP connections from inside Apple's sandbox — it's locked down at the network layer. On Android or PC you'd get the real thing. Want me to explain what the connection sequence would look like?",
-    nmap: "Network scanning requires raw socket access that Apple's sandbox doesn't allow. nmap won't work here, but I can walk you through what it would find and how to read the output for when you're on an open platform.",
-    nc: "netcat needs socket access that Apple walls off in iOS apps. On Android or PC this would fly. What were you trying to connect to? I can help you think through it.",
-    netcat: "netcat is blocked in Apple's sandbox — same reason as nc. Open socket access isn't permitted. Android/PC is where this one lives.",
-    pip: "pip needs Python to run — and Python's blocked under Apple 2.5.2. On Android you'd have both. I can still help you figure out the right packages for whatever you're building.",
+    eval: "Bold move — and I see exactly what you're trying to do. eval is explicitly covered by Apple 2.5.2 (dynamic code execution is a hard no in the sandbox). Clever angle though, even if it isn't available in EdenMux's sandbox.",
+    ssh: "ssh can't initiate arbitrary TCP connections from inside Apple's sandbox — it's locked down at the network layer. That isn't available in EdenMux's sandbox. Want me to explain what the connection sequence would look like?",
+    nmap: "Network scanning requires raw socket access that Apple's sandbox doesn't allow. nmap won't work here, but I can walk you through what it would find and how to read the output.",
+    nc: "netcat needs socket access that Apple walls off in iOS apps. It isn't available in EdenMux's sandbox. What were you trying to connect to? I can help you think through it.",
+    netcat: "netcat is blocked in Apple's sandbox — same reason as nc. Open socket access isn't permitted, so it isn't available in EdenMux's sandbox.",
+    pip: "pip needs Python to run — and Python's blocked under Apple 2.5.2. Neither is available in EdenMux's sandbox. I can still help you figure out the right packages for whatever you're building.",
     gem: "Ruby gems need the Ruby runtime, which Apple's sandbox blocks (2.5.2). Good instinct for dependency management though.",
-    cargo: "cargo needs Rust's runtime, which falls under Apple's 2.5.2 restrictions. On an open platform you'd have it. Want to talk through what you're building?",
+    cargo: "cargo needs Rust's runtime, which falls under Apple's 2.5.2 restrictions. It isn't available in EdenMux's sandbox. Want to talk through what you're building?",
     gcc: "gcc needs to compile and potentially execute code — Apple's sandbox blocks that at the execution stage (2.5.2). I can still help you write and reason through C code though.",
     'g++': "g++ compilation and execution isn't allowed in Apple's sandbox (2.5.2). I can help with C++ logic and syntax even if I can't compile here.",
     make: "make would invoke compilers and potentially execute output — both blocked under 2.5.2 in Apple's sandbox. I can walk through Makefiles and build logic with you.",
-    rustc: "Rust compilation isn't permitted in Apple's sandbox (2.5.2 covers code execution). On Android or PC you'd have the full toolchain.",
-    wget: "wget makes real network requests that Apple's sandbox doesn't allow for arbitrary URLs. On Android or PC you'd get the full thing. Want me to explain what the request would look like?",
+    rustc: "Rust compilation isn't permitted in Apple's sandbox (2.5.2 covers code execution). The full toolchain isn't available in EdenMux's sandbox.",
+    wget: "wget makes real network requests that Apple's sandbox doesn't allow for arbitrary URLs. That isn't available in EdenMux's sandbox. Want me to explain what the request would look like?",
   };
 
   if (blocked[firstWord]) {
@@ -89,7 +94,11 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const [activeSessionId, setActiveSessionId] = useState(initial.id);
   const [isProcessing, setIsProcessing] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const [shellMode, setShellModeState] = useState(false);
+  const { config } = useAppConfig();
+  const [shellModeSaved, setShellModeState] = useState(false);
+  // The remote shell refuses every connection while it is switched off, so a
+  // saved "on" must not send the app connecting to it at each launch.
+  const shellMode = shellModeSaved && config.features.shellMode;
   const [shellConnected, setShellConnected] = useState(false);
 
   const shellClientRef = useRef<ShellClient | null>(null);
@@ -110,6 +119,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
             const defaults = createSession();
             const migrated = parsed.map(s => ({
               ...s,
+              cwd: rebaseHomePath(s.cwd),
               aliases: s.aliases || defaults.aliases,
               installedPackages: s.installedPackages || defaults.installedPackages,
             }));
@@ -123,8 +133,6 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         }
         if (shellStored !== null) {
           setShellModeState(shellStored === 'true');
-        } else if (Platform.OS === 'android') {
-          setShellModeState(true);
         }
       } catch {}
       setLoaded(true);
@@ -134,7 +142,8 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!loaded) return;
     const timeout = setTimeout(() => {
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sessions)).catch(() => {});
+      const saved = sessions.map(s => ({ ...s, lines: s.lines.slice(-MAX_SAVED_LINES), history: s.history.slice(-MAX_SAVED_LINES) }));
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(saved)).catch(() => {});
       AsyncStorage.setItem(ACTIVE_KEY, activeSessionId).catch(() => {});
     }, 500);
     return () => clearTimeout(timeout);
@@ -210,6 +219,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         },
         onExit: () => {
           setShellConnected(false);
+          setIsProcessing(false);
           setSessions(prev => prev.map(s => {
             if (s.id !== activeSessionIdRef.current) return s;
             return { ...s, lines: [...s.lines, makeLine('Shell session ended.', 'system')] };
@@ -217,6 +227,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         },
         onDisconnect: () => {
           setShellConnected(false);
+          setIsProcessing(false);
         },
       });
 
@@ -227,6 +238,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         shellClientRef.current.dispose();
         shellClientRef.current = null;
         setShellConnected(false);
+        setIsProcessing(false);
       }
     }
 
@@ -284,6 +296,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         type: 'input',
         content: trimmed,
         timestamp: Date.now(),
+        cwd: s.cwd,
       };
       return {
         ...s,

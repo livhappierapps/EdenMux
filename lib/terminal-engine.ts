@@ -1,12 +1,18 @@
 import * as FileSystem from 'expo-file-system/legacy';
 import * as Clipboard from 'expo-clipboard';
 import { Platform } from 'react-native';
+import {
+  decodeBase64, encodeBase64, parseArgs, parseFields, quoteArg, resolvePath,
+  splitPipeline, splitRedirect, toHex, toLines, translate,
+} from './shell-parse';
 
 export interface TerminalLine {
   id: string;
   type: 'input' | 'output' | 'error' | 'info' | 'success' | 'warning' | 'system';
   content: string;
   timestamp: number;
+  /** Folder an input line was typed in, so its prompt stays true after a `cd`. */
+  cwd?: string;
 }
 
 export interface TerminalSession {
@@ -27,6 +33,17 @@ function generateId(): string {
 }
 
 const BASE_DIR = FileSystem.documentDirectory || '';
+
+/**
+ * iOS can move the app's files when the app is updated, which leaves a saved
+ * folder pointing at a place that no longer exists. Point it at today's home.
+ */
+export function rebaseHomePath(saved: string): string {
+  const relative = saved?.startsWith(BASE_DIR)
+    ? saved.slice(BASE_DIR.length)
+    : saved?.match(/\/Documents\/(.*)$/)?.[1] ?? '';
+  return resolvePath(BASE_DIR, BASE_DIR, relative);
+}
 
 const HOME_DIRS = [
   'storage/',
@@ -76,70 +93,13 @@ export async function initHomeDirectory(): Promise<void> {
 }
 
 function resolveRelativePath(cwd: string, inputPath: string): string {
-  if (!inputPath) return cwd;
-  if (inputPath.startsWith('/')) {
-    if (inputPath.startsWith(BASE_DIR)) return inputPath;
-    return BASE_DIR + inputPath.replace(/^\//, '');
-  }
-  if (inputPath === '~') return BASE_DIR;
-  if (inputPath.startsWith('~/')) return BASE_DIR + inputPath.slice(2);
-  if (inputPath === '-') return BASE_DIR;
-
-  let parts = cwd.replace(BASE_DIR, '').split('/').filter(Boolean);
-  const segments = inputPath.split('/');
-  for (const seg of segments) {
-    if (seg === '..') {
-      parts.pop();
-    } else if (seg !== '.' && seg !== '') {
-      parts.push(seg);
-    }
-  }
-  return BASE_DIR + parts.join('/') + (parts.length > 0 ? '/' : '');
+  return resolvePath(BASE_DIR, cwd, inputPath);
 }
 
 function getDisplayPath(fullPath: string): string {
   if (!fullPath || fullPath === BASE_DIR) return '~';
   const rel = fullPath.replace(BASE_DIR, '');
   return '~/' + rel.replace(/\/$/, '');
-}
-
-function parseArgs(input: string): string[] {
-  const args: string[] = [];
-  let current = '';
-  let inSingle = false;
-  let inDouble = false;
-  let escape = false;
-
-  for (let i = 0; i < input.length; i++) {
-    const ch = input[i];
-    if (escape) {
-      current += ch;
-      escape = false;
-      continue;
-    }
-    if (ch === '\\') {
-      escape = true;
-      continue;
-    }
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-      continue;
-    }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
-      continue;
-    }
-    if (ch === ' ' && !inSingle && !inDouble) {
-      if (current) {
-        args.push(current);
-        current = '';
-      }
-      continue;
-    }
-    current += ch;
-  }
-  if (current) args.push(current);
-  return args;
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -358,59 +318,99 @@ const ALL_COMMANDS = [
   'exit', 'logout',
 ];
 
-export async function executeCommand(
-  rawInput: string,
-  session: TerminalSession
-): Promise<{ lines: TerminalLine[]; newCwd: string; newEnv: Record<string, string>; newAliases: Record<string, string>; newInstalledPackages: Record<string, string> }> {
+export interface CommandResult {
+  lines: TerminalLine[];
+  newCwd: string;
+  newEnv: Record<string, string>;
+  newAliases: Record<string, string>;
+  newInstalledPackages: Record<string, string>;
+}
+
+function expandAlias(command: string, aliases: Record<string, string>): string {
+  const word = command.split(/\s+/)[0];
+  return Object.hasOwn(aliases, word) ? aliases[word] + command.slice(word.length) : command;
+}
+
+/** What a command passes on to a pipe or a file. Notes and errors stay on screen. */
+const isStdout = (l: TerminalLine) => l.type === 'output' || l.type === 'success';
+const isStderr = (l: TerminalLine) => l.type === 'error' || l.type === 'warning';
+
+/** Runs one line of input: aliases, then each piped command with its redirect. */
+export async function executeCommand(rawInput: string, session: TerminalSession): Promise<CommandResult> {
+  const result: CommandResult = {
+    lines: [],
+    newCwd: session.cwd,
+    newEnv: { ...session.env },
+    newAliases: { ...(session.aliases || {}) },
+    newInstalledPackages: { ...(session.installedPackages || DEFAULT_INSTALLED) },
+  };
+  const fail = (content: string) => {
+    result.lines.push({ id: generateId(), type: 'error', content, timestamp: Date.now() });
+    return result;
+  };
   const input = rawInput.trim();
+  if (!input) return result;
+
+  // Each alias is expanded once, so one that names itself can't loop.
+  const stages = splitPipeline(input).flatMap(s => splitPipeline(expandAlias(s, result.newAliases)));
+  if (stages.length > 1 && stages.some(s => !s)) return fail("syntax error near '|': a command is missing");
+
+  let stdin: string | null = null;
+  for (let i = 0; i < stages.length; i++) {
+    const redirect = splitRedirect(stages[i]);
+    if (redirect && !redirect.target) return fail("syntax error near '>': a file name is missing");
+
+    const run = await runSimpleCommand(redirect?.command ?? stages[i], {
+      ...session,
+      cwd: result.newCwd,
+      env: result.newEnv,
+      aliases: result.newAliases,
+      installedPackages: result.newInstalledPackages,
+    }, stdin);
+    let shown = run.lines;
+
+    if (redirect) {
+      const isCaptured = redirect.errors ? isStderr : isStdout;
+      const text = shown.filter(isCaptured).map(l => l.content + '\n').join('');
+      shown = shown.filter(l => !isCaptured(l));
+      if (redirect.target !== '/dev/null') {
+        const filePath = resolveRelativePath(result.newCwd, redirect.target).replace(/\/$/, '');
+        if (await isDirectory(filePath + '/')) return fail(`${redirect.target}: Is a directory`);
+        try {
+          const before = redirect.append && await fileExists(filePath) ? await FileSystem.readAsStringAsync(filePath) : '';
+          await FileSystem.writeAsStringAsync(filePath, before + text);
+        } catch {
+          return fail(`${redirect.target}: Could not write to this file`);
+        }
+      }
+    }
+
+    if (i < stages.length - 1) {
+      stdin = shown.filter(isStdout).map(l => l.content + '\n').join('');
+      shown = shown.filter(isStderr);
+    }
+    result.lines.push(...shown);
+    result.newCwd = run.newCwd;
+    result.newEnv = run.newEnv;
+    result.newAliases = run.newAliases;
+    result.newInstalledPackages = run.newInstalledPackages;
+  }
+  return result;
+}
+
+async function runSimpleCommand(input: string, session: TerminalSession, pipeInput: string | null): Promise<CommandResult> {
   const lines: TerminalLine[] = [];
   let newCwd = session.cwd;
   let newEnv = { ...session.env };
-  let newAliases = { ...(session.aliases || {}) };
-  let newInstalledPackages = { ...(session.installedPackages || DEFAULT_INSTALLED) };
+  let newAliases = { ...session.aliases };
+  let newInstalledPackages = { ...session.installedPackages };
 
-  if (!input) return { lines, newCwd, newEnv, newAliases, newInstalledPackages };
-
-  let expandedInput = input;
-  if (session.aliases) {
-    const firstWord = input.split(/\s+/)[0];
-    if (session.aliases[firstWord]) {
-      expandedInput = session.aliases[firstWord] + input.slice(firstWord.length);
-    }
-  }
-
-  const pipeIndex = expandedInput.indexOf('|');
-  if (pipeIndex > 0) {
-    const leftCmd = expandedInput.slice(0, pipeIndex).trim();
-    const rightCmd = expandedInput.slice(pipeIndex + 1).trim();
-    const leftResult = await executeCommand(leftCmd, session);
-    const pipeOutput = leftResult.lines
-      .filter(l => l.type === 'output')
-      .map(l => l.content)
-      .join('\n');
-    const pipeSession = { ...session, cwd: leftResult.newCwd, env: leftResult.newEnv, installedPackages: leftResult.newInstalledPackages };
-    const rightResult = await executeCommand(`${rightCmd} <<PIPE<<${pipeOutput}`, pipeSession);
-    return {
-      lines: rightResult.lines,
-      newCwd: rightResult.newCwd,
-      newEnv: rightResult.newEnv,
-      newAliases: rightResult.newAliases ?? newAliases,
-      newInstalledPackages: rightResult.newInstalledPackages ?? newInstalledPackages,
-    };
-  }
-
-  let pipeInput: string | null = null;
-  let actualInput = expandedInput;
-  const pipeMarker = '<<PIPE<<';
-  const pipePos = expandedInput.indexOf(pipeMarker);
-  if (pipePos >= 0) {
-    actualInput = expandedInput.slice(0, pipePos).trim();
-    pipeInput = expandedInput.slice(pipePos + pipeMarker.length);
-  }
-
-  const args = parseArgs(actualInput);
+  const args = parseArgs(input);
+  if (args.length === 0) return { lines, newCwd, newEnv, newAliases, newInstalledPackages };
   const cmd = args[0].toLowerCase();
   const cmdArgs = args.slice(1);
+  const operands = cmdArgs.filter(a => !a.startsWith('-'));
+  const flags = cmdArgs.filter(a => a.startsWith('-')).join('');
 
   const mkLine = (type: TerminalLine['type'], content: string): TerminalLine => ({
     id: generateId(),
@@ -418,6 +418,43 @@ export async function executeCommand(
     content,
     timestamp: Date.now(),
   });
+
+  /** Text to work on: the named file, or what was piped in. Null once an error is shown. */
+  const readInput = async (file: string | undefined): Promise<string | null> => {
+    if (file === undefined) {
+      if (pipeInput === null) lines.push(mkLine('error', `${cmd}: missing operand`));
+      return pipeInput;
+    }
+    const filePath = resolveRelativePath(session.cwd, file).replace(/\/$/, '');
+    if (await isDirectory(filePath + '/')) {
+      lines.push(mkLine('error', `${cmd}: ${file}: Is a directory`));
+      return null;
+    }
+    if (!(await fileExists(filePath))) {
+      lines.push(mkLine('error', `${cmd}: ${file}: No such file`));
+      return null;
+    }
+    return FileSystem.readAsStringAsync(filePath);
+  };
+
+  /** Reads "-n 5", "-n5" and, for head and tail, "-5". Null once an error is shown. */
+  const readCount = (flag: string, fallback: number, minimum: number): { count: number; file?: string } | null => {
+    let count = fallback;
+    let file: string | undefined;
+    for (let i = 0; i < cmdArgs.length; i++) {
+      const arg = cmdArgs[i];
+      if (!arg.startsWith('-')) { file ??= arg; continue; }
+      const value = arg === flag ? cmdArgs[++i] ?? '' : arg.startsWith(flag) ? arg.slice(flag.length) : arg.slice(1);
+      count = /^\d+$/.test(value) ? Number(value) : NaN;
+      if (!(count >= minimum)) {
+        lines.push(mkLine('error', `${cmd}: invalid number: ${value || arg}`));
+        return null;
+      }
+    }
+    return { count, file };
+  };
+
+  const printLines = (text: string) => toLines(text).forEach(l => lines.push(mkLine('output', l)));
 
   try {
     switch (cmd) {
@@ -564,10 +601,15 @@ export async function executeCommand(
         break;
 
       case 'cd': {
-        const target = cmdArgs[0] || '~';
+        const target = cmdArgs[0] === '-' ? session.env.OLDPWD : cmdArgs[0] || '~';
+        if (!target) {
+          lines.push(mkLine('error', 'cd: no previous directory'));
+          break;
+        }
         const resolved = resolveRelativePath(session.cwd, target);
         if (resolved === BASE_DIR || await isDirectory(resolved)) {
           newCwd = resolved;
+          newEnv.OLDPWD = getDisplayPath(session.cwd);
         } else {
           lines.push(mkLine('error', `cd: ${target}: No such directory`));
         }
@@ -575,11 +617,9 @@ export async function executeCommand(
       }
 
       case 'ls': {
-        const target = cmdArgs.filter(a => !a.startsWith('-'))[0];
-        const flags = cmdArgs.filter(a => a.startsWith('-')).join('');
+        const target = operands[0];
         const showAll = flags.includes('a');
         const longFormat = flags.includes('l');
-        const humanReadable = flags.includes('h');
         const dir = target ? resolveRelativePath(session.cwd, target) : session.cwd;
 
         if (!(await isDirectory(dir))) {
@@ -597,7 +637,7 @@ export async function executeCommand(
         const filtered = showAll ? items : items.filter(i => !i.startsWith('.'));
 
         if (filtered.length === 0) {
-          lines.push(mkLine('output', '(empty directory)'));
+          lines.push(mkLine('info', '(empty directory)'));
           break;
         }
 
@@ -631,13 +671,18 @@ export async function executeCommand(
       }
 
       case 'mkdir': {
-        if (!cmdArgs[0]) {
+        if (operands.length === 0) {
           lines.push(mkLine('error', 'mkdir: missing operand'));
           break;
         }
-        const name = cmdArgs.filter(a => !a.startsWith('-'))[0] || cmdArgs[0];
-        const dirPath = resolveRelativePath(session.cwd, name);
-        await FileSystem.makeDirectoryAsync(dirPath, { intermediates: true });
+        for (const name of operands) {
+          const dirPath = resolveRelativePath(session.cwd, name);
+          if (await fileExists(dirPath.replace(/\/$/, ''))) {
+            if (!flags.includes('p')) lines.push(mkLine('error', `mkdir: ${name}: File exists`));
+            continue;
+          }
+          await FileSystem.makeDirectoryAsync(dirPath, { intermediates: true });
+        }
         break;
       }
 
@@ -649,6 +694,10 @@ export async function executeCommand(
         const dirPath = resolveRelativePath(session.cwd, cmdArgs[0]);
         if (!(await isDirectory(dirPath))) {
           lines.push(mkLine('error', `rmdir: ${cmdArgs[0]}: Not a directory`));
+          break;
+        }
+        if (dirPath === BASE_DIR) {
+          lines.push(mkLine('error', 'rmdir: refusing to remove the home directory'));
           break;
         }
         try {
@@ -679,94 +728,78 @@ export async function executeCommand(
       }
 
       case 'cat': {
-        if (!cmdArgs[0] && pipeInput !== null) {
-          pipeInput.split('\n').forEach(line => lines.push(mkLine('output', line)));
-          break;
-        }
-        if (!cmdArgs[0]) {
-          lines.push(mkLine('error', 'cat: missing operand'));
-          break;
-        }
-        for (const arg of cmdArgs.filter(a => !a.startsWith('-'))) {
-          const filePath = resolveRelativePath(session.cwd, arg).replace(/\/$/, '');
-          if (!(await fileExists(filePath))) {
-            lines.push(mkLine('error', `cat: ${arg}: No such file`));
-            continue;
-          }
-          const content = await FileSystem.readAsStringAsync(filePath);
-          if (content) {
-            content.split('\n').forEach(line => lines.push(mkLine('output', line)));
-          }
+        for (const file of operands.length > 0 ? operands : [undefined]) {
+          const text = await readInput(file);
+          if (text !== null) printLines(text);
         }
         break;
       }
 
       case 'echo': {
-        const text = cmdArgs.join(' ');
-        const redirectIndex = text.lastIndexOf('>');
-        if (redirectIndex > 0) {
-          const append = text[redirectIndex - 1] === '>';
-          const fileArg = text.slice(redirectIndex + 1).trim();
-          const content = text.slice(0, append ? redirectIndex - 1 : redirectIndex).trim();
-          const filePath = resolveRelativePath(session.cwd, fileArg).replace(/\/$/, '');
-          if (append) {
-            let existing = '';
-            try { existing = await FileSystem.readAsStringAsync(filePath); } catch {}
-            await FileSystem.writeAsStringAsync(filePath, existing + content + '\n');
-          } else {
-            await FileSystem.writeAsStringAsync(filePath, content + '\n');
-          }
-        } else {
-          const processed = text.replace(/\\n/g, '\n').replace(/\\t/g, '\t');
-          processed.split('\n').forEach(l => lines.push(mkLine('output', l)));
-        }
+        const text = cmdArgs.join(' ').replace(/\\n/g, '\n').replace(/\\t/g, '\t');
+        text.split('\n').forEach(l => lines.push(mkLine('output', l)));
         break;
       }
 
       case 'rm': {
-        if (!cmdArgs[0]) {
+        if (operands.length === 0) {
           lines.push(mkLine('error', 'rm: missing operand'));
           break;
         }
-        const targets = cmdArgs.filter(a => !a.startsWith('-'));
-        for (const t of targets) {
-          const target = resolveRelativePath(session.cwd, t).replace(/\/$/, '');
-          if (!(await fileExists(target))) {
-            lines.push(mkLine('error', `rm: ${t}: No such file or directory`));
+        for (const t of operands) {
+          const target = resolveRelativePath(session.cwd, t);
+          if (target === BASE_DIR) {
+            lines.push(mkLine('error', 'rm: refusing to remove the home directory'));
             continue;
           }
-          await FileSystem.deleteAsync(target, { idempotent: true });
+          const filePath = target.replace(/\/$/, '');
+          if (!(await fileExists(filePath))) {
+            if (!flags.includes('f')) lines.push(mkLine('error', `rm: ${t}: No such file or directory`));
+            continue;
+          }
+          if (!/r/i.test(flags) && await isDirectory(target)) {
+            lines.push(mkLine('error', `rm: ${t}: is a directory (use rm -r)`));
+            continue;
+          }
+          await FileSystem.deleteAsync(filePath, { idempotent: true });
+          // Don't leave the prompt in a folder that no longer exists.
+          if (newCwd.startsWith(target)) newCwd = BASE_DIR;
         }
         break;
       }
 
-      case 'cp': {
-        if (cmdArgs.length < 2) {
-          lines.push(mkLine('error', 'cp: missing destination'));
-          break;
-        }
-        const src = resolveRelativePath(session.cwd, cmdArgs[0]).replace(/\/$/, '');
-        const dst = resolveRelativePath(session.cwd, cmdArgs[1]).replace(/\/$/, '');
-        if (!(await fileExists(src))) {
-          lines.push(mkLine('error', `cp: ${cmdArgs[0]}: No such file`));
-          break;
-        }
-        await FileSystem.copyAsync({ from: src, to: dst });
-        break;
-      }
-
+      case 'cp':
       case 'mv': {
-        if (cmdArgs.length < 2) {
-          lines.push(mkLine('error', 'mv: missing destination'));
+        if (operands.length !== 2) {
+          lines.push(mkLine('error', operands.length < 2 ? `${cmd}: missing destination` : `${cmd}: only one source at a time is supported`));
           break;
         }
-        const src = resolveRelativePath(session.cwd, cmdArgs[0]).replace(/\/$/, '');
-        const dst = resolveRelativePath(session.cwd, cmdArgs[1]).replace(/\/$/, '');
-        if (!(await fileExists(src))) {
-          lines.push(mkLine('error', `mv: ${cmdArgs[0]}: No such file`));
+        const src = resolveRelativePath(session.cwd, operands[0]);
+        let dst = resolveRelativePath(session.cwd, operands[1]);
+        if (!(await fileExists(src.replace(/\/$/, '')))) {
+          lines.push(mkLine('error', `${cmd}: ${operands[0]}: No such file`));
           break;
         }
-        await FileSystem.moveAsync({ from: src, to: dst });
+        if (src === BASE_DIR) {
+          lines.push(mkLine('error', `${cmd}: refusing to ${cmd === 'cp' ? 'copy' : 'move'} the home directory`));
+          break;
+        }
+        // Into an existing folder, not over it: the native call would replace
+        // the folder and everything in it with the file.
+        if (await isDirectory(dst)) dst += src.slice(0, -1).split('/').pop() + '/';
+        if (dst.startsWith(src)) {
+          lines.push(mkLine('error', `${cmd}: '${operands[0]}' and '${operands[1]}' are the same, or one is inside the other`));
+          break;
+        }
+        if (await isDirectory(dst)) {
+          lines.push(mkLine('error', `${cmd}: '${getDisplayPath(dst)}' already exists`));
+          break;
+        }
+        const move = { from: src.replace(/\/$/, ''), to: dst.replace(/\/$/, '') };
+        // Android won't write over an existing file here; iOS will.
+        await FileSystem.deleteAsync(move.to, { idempotent: true });
+        await (cmd === 'cp' ? FileSystem.copyAsync(move) : FileSystem.moveAsync(move));
+        if (cmd === 'mv' && newCwd.startsWith(src)) newCwd = dst + newCwd.slice(src.length);
         break;
       }
 
@@ -776,220 +809,148 @@ export async function executeCommand(
         break;
       }
 
-      case 'head': {
-        let n = 10;
-        let fileName = '';
-        for (let i = 0; i < cmdArgs.length; i++) {
-          if (cmdArgs[i] === '-n' && cmdArgs[i + 1]) {
-            n = parseInt(cmdArgs[++i], 10);
-          } else if (!cmdArgs[i].startsWith('-')) {
-            fileName = cmdArgs[i];
-          }
-        }
-        const textInput = pipeInput ?? (fileName ? await (async () => {
-          const fp = resolveRelativePath(session.cwd, fileName).replace(/\/$/, '');
-          if (!(await fileExists(fp))) { lines.push(mkLine('error', `head: ${fileName}: No such file`)); return null; }
-          return await FileSystem.readAsStringAsync(fp);
-        })() : null);
-        if (textInput !== null && textInput !== undefined) {
-          textInput.split('\n').slice(0, n).forEach(line => lines.push(mkLine('output', line)));
-        } else if (!fileName && pipeInput === null) {
-          lines.push(mkLine('error', 'head: missing operand'));
-        }
-        break;
-      }
-
+      case 'head':
       case 'tail': {
-        let n = 10;
-        let fileName = '';
-        for (let i = 0; i < cmdArgs.length; i++) {
-          if (cmdArgs[i] === '-n' && cmdArgs[i + 1]) {
-            n = parseInt(cmdArgs[++i], 10);
-          } else if (!cmdArgs[i].startsWith('-')) {
-            fileName = cmdArgs[i];
-          }
-        }
-        const textInput = pipeInput ?? (fileName ? await (async () => {
-          const fp = resolveRelativePath(session.cwd, fileName).replace(/\/$/, '');
-          if (!(await fileExists(fp))) { lines.push(mkLine('error', `tail: ${fileName}: No such file`)); return null; }
-          return await FileSystem.readAsStringAsync(fp);
-        })() : null);
-        if (textInput !== null && textInput !== undefined) {
-          const allLines = textInput.split('\n');
-          allLines.slice(-n).forEach(line => lines.push(mkLine('output', line)));
-        } else if (!fileName && pipeInput === null) {
-          lines.push(mkLine('error', 'tail: missing operand'));
-        }
+        const options = readCount('-n', 10, 0);
+        const text = options && await readInput(options.file);
+        if (!options || text === null) break;
+        const all = toLines(text);
+        const part = cmd === 'head' ? all.slice(0, options.count) : all.slice(Math.max(0, all.length - options.count));
+        part.forEach(l => lines.push(mkLine('output', l)));
         break;
       }
 
       case 'wc': {
-        const textInput = pipeInput ?? (cmdArgs[0] ? await (async () => {
-          const fp = resolveRelativePath(session.cwd, cmdArgs[0]).replace(/\/$/, '');
-          if (!(await fileExists(fp))) { lines.push(mkLine('error', `wc: ${cmdArgs[0]}: No such file`)); return null; }
-          return await FileSystem.readAsStringAsync(fp);
-        })() : null);
-        if (textInput !== null && textInput !== undefined) {
-          const lineCount = textInput.split('\n').length;
-          const wordCount = textInput.split(/\s+/).filter(Boolean).length;
-          const charCount = textInput.length;
-          lines.push(mkLine('output', `  ${lineCount} ${wordCount} ${charCount}${cmdArgs[0] ? ' ' + cmdArgs[0] : ''}`));
-        } else if (!cmdArgs[0] && pipeInput === null) {
-          lines.push(mkLine('error', 'wc: missing operand'));
-        }
+        const text = await readInput(operands[0]);
+        if (text === null) break;
+        const counts = {
+          l: toLines(text).length,
+          w: text.split(/\s+/).filter(Boolean).length,
+          c: text.length,
+        };
+        const wanted = (['l', 'w', 'c'] as const).filter(k => flags.includes(k) || (k === 'c' && flags.includes('m')));
+        const shown = (wanted.length > 0 ? wanted : (['l', 'w', 'c'] as const)).map(k => counts[k]).join(' ');
+        lines.push(mkLine('output', `  ${shown}${operands[0] ? ' ' + operands[0] : ''}`));
         break;
       }
 
       case 'find': {
-        const pattern = cmdArgs[0] || '*';
-        const searchDir = session.cwd;
+        // find [folder] [-name pattern] [-type f|d], or just: find pattern
+        let root: string | undefined;
+        let pattern: string | undefined;
+        let type: string | undefined;
+        let bad: string | undefined;
+        for (let i = 0; i < cmdArgs.length; i++) {
+          const arg = cmdArgs[i];
+          if (arg === '-name' || arg === '-iname') pattern = cmdArgs[++i] ?? '';
+          else if (arg === '-type') type = cmdArgs[++i] ?? '';
+          else if (arg.startsWith('-')) bad ??= arg;
+          else root ??= arg;
+        }
+        if (bad || (type !== undefined && type !== 'f' && type !== 'd')) {
+          lines.push(mkLine('error', `find: unknown option: ${bad ?? `-type ${type}`}`));
+          break;
+        }
+        let matches = (_name: string) => true;
+        let searchDir = root ? resolveRelativePath(session.cwd, root) : session.cwd;
+        if (pattern !== undefined) {
+          const glob = new RegExp('^' + pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*').replace(/\?/g, '.') + '$', 'i');
+          matches = name => glob.test(name);
+        }
+        if (!(await isDirectory(searchDir))) {
+          if (pattern !== undefined || type !== undefined) {
+            lines.push(mkLine('error', `find: ${root}: No such directory`));
+            break;
+          }
+          const needle = (root ?? '').toLowerCase().replace(/\*/g, '');
+          matches = name => name.toLowerCase().includes(needle);
+          searchDir = session.cwd;
+        }
         const found: string[] = [];
-        async function searchRecursive(dir: string, depth: number) {
-          if (depth > 5) return;
-          try {
-            const items = await FileSystem.readDirectoryAsync(dir);
-            for (const item of items) {
-              if (item.toLowerCase().includes(pattern.toLowerCase().replace(/\*/g, ''))) {
-                found.push(getDisplayPath(dir + item));
-              }
-              if (await isDirectory(dir + item + '/')) {
-                await searchRecursive(dir + item + '/', depth + 1);
-              }
-            }
-          } catch {}
-        }
-        await searchRecursive(searchDir, 0);
-        if (found.length === 0) {
-          lines.push(mkLine('output', 'No files found'));
-        } else {
-          found.forEach(f => lines.push(mkLine('output', f)));
-        }
+        const search = async (dir: string, depth: number): Promise<void> => {
+          if (depth > 20) return;
+          for (const item of await FileSystem.readDirectoryAsync(dir).catch(() => [] as string[])) {
+            const isDir = await isDirectory(dir + item + '/');
+            if (matches(item) && (type === undefined || (type === 'd') === isDir)) found.push(getDisplayPath(dir + item));
+            if (isDir) await search(dir + item + '/', depth + 1);
+          }
+        };
+        await search(searchDir, 0);
+        if (found.length === 0) lines.push(mkLine('info', 'No files found'));
+        found.forEach(f => lines.push(mkLine('output', f)));
         break;
       }
 
       case 'grep': {
-        if (!cmdArgs[0]) {
+        const [pattern, ...files] = operands;
+        if (pattern === undefined) {
           lines.push(mkLine('error', 'grep: Usage: grep <pattern> <file>'));
           break;
         }
-        const pattern = cmdArgs[0];
-        const flags = cmdArgs.filter(a => a.startsWith('-')).join('');
         const ignoreCase = flags.includes('i');
-        const countOnly = flags.includes('c');
-        const lineNumbers = flags.includes('n');
-        const invertMatch = flags.includes('v');
-        const textInput = pipeInput ?? (cmdArgs[1] ? await (async () => {
-          const fp = resolveRelativePath(session.cwd, cmdArgs.filter(a => !a.startsWith('-'))[1]).replace(/\/$/, '');
-          if (!(await fileExists(fp))) { lines.push(mkLine('error', `grep: ${cmdArgs[1]}: No such file`)); return null; }
-          return await FileSystem.readAsStringAsync(fp);
-        })() : null);
-        if (textInput !== null && textInput !== undefined) {
-          const fileLines = textInput.split('\n');
-          let matchCount = 0;
-          fileLines.forEach((line, i) => {
-            const haystack = ignoreCase ? line.toLowerCase() : line;
-            const needle = ignoreCase ? pattern.toLowerCase() : pattern;
-            const matches = haystack.includes(needle);
-            if (matches !== invertMatch) {
-              matchCount++;
-              if (!countOnly) {
-                const prefix = lineNumbers ? `${i + 1}:` : '';
-                lines.push(mkLine('output', `${prefix}${line}`));
-              }
-            }
+        const needle = ignoreCase ? pattern.toLowerCase() : pattern;
+        let total = 0;
+        let searched = 0;
+        for (const file of files.length > 0 ? files : [undefined]) {
+          const text = await readInput(file);
+          if (text === null) continue;
+          searched++;
+          const label = files.length > 1 ? `${file}:` : '';
+          let count = 0;
+          toLines(text).forEach((line, i) => {
+            const isMatch = (ignoreCase ? line.toLowerCase() : line).includes(needle);
+            if (isMatch === flags.includes('v')) return;
+            count++;
+            if (!flags.includes('c')) lines.push(mkLine('output', `${label}${flags.includes('n') ? `${i + 1}:` : ''}${line}`));
           });
-          if (countOnly) {
-            lines.push(mkLine('output', `${matchCount}`));
-          } else if (matchCount === 0) {
-            lines.push(mkLine('output', 'No matches found'));
-          }
-        } else if (!cmdArgs[1] && pipeInput === null) {
-          lines.push(mkLine('error', 'grep: missing file operand'));
+          if (flags.includes('c')) lines.push(mkLine('output', `${label}${count}`));
+          total += count;
         }
+        if (searched > 0 && total === 0 && !flags.includes('c')) lines.push(mkLine('info', 'No matches found'));
         break;
       }
 
       case 'sort': {
-        const flags = cmdArgs.filter(a => a.startsWith('-')).join('');
-        const reverse = flags.includes('r');
-        const numeric = flags.includes('n');
-        const unique = flags.includes('u');
-        const textInput = pipeInput ?? (cmdArgs.filter(a => !a.startsWith('-'))[0] ? await (async () => {
-          const fn = cmdArgs.filter(a => !a.startsWith('-'))[0];
-          const fp = resolveRelativePath(session.cwd, fn).replace(/\/$/, '');
-          if (!(await fileExists(fp))) { lines.push(mkLine('error', `sort: ${fn}: No such file`)); return null; }
-          return await FileSystem.readAsStringAsync(fp);
-        })() : null);
-        if (textInput !== null && textInput !== undefined) {
-          let sorted = textInput.split('\n');
-          if (numeric) {
-            sorted.sort((a, b) => parseFloat(a) - parseFloat(b));
-          } else {
-            sorted.sort();
-          }
-          if (reverse) sorted.reverse();
-          if (unique) sorted = [...new Set(sorted)];
-          sorted.forEach(l => lines.push(mkLine('output', l)));
-        } else if (pipeInput === null && !cmdArgs.filter(a => !a.startsWith('-'))[0]) {
-          lines.push(mkLine('error', 'sort: missing operand'));
-        }
+        const text = await readInput(operands[0]);
+        if (text === null) break;
+        let sorted = toLines(text);
+        if (flags.includes('n')) sorted.sort((a, b) => (parseFloat(a) || 0) - (parseFloat(b) || 0));
+        else sorted.sort();
+        if (flags.includes('r')) sorted.reverse();
+        if (flags.includes('u')) sorted = [...new Set(sorted)];
+        sorted.forEach(l => lines.push(mkLine('output', l)));
         break;
       }
 
       case 'uniq': {
-        const textInput = pipeInput ?? (cmdArgs[0] ? await (async () => {
-          const fp = resolveRelativePath(session.cwd, cmdArgs[0]).replace(/\/$/, '');
-          if (!(await fileExists(fp))) { lines.push(mkLine('error', `uniq: ${cmdArgs[0]}: No such file`)); return null; }
-          return await FileSystem.readAsStringAsync(fp);
-        })() : null);
-        if (textInput !== null && textInput !== undefined) {
-          const countFlag = cmdArgs.includes('-c');
-          const inputLines = textInput.split('\n');
-          const result: { line: string; count: number }[] = [];
-          let prev = '';
-          for (const l of inputLines) {
-            if (l === prev && result.length > 0) {
-              result[result.length - 1].count++;
-            } else {
-              result.push({ line: l, count: 1 });
-              prev = l;
-            }
-          }
-          result.forEach(r => {
-            lines.push(mkLine('output', countFlag ? `${r.count.toString().padStart(7)} ${r.line}` : r.line));
-          });
-        } else if (pipeInput === null && !cmdArgs[0]) {
-          lines.push(mkLine('error', 'uniq: missing operand'));
+        const text = await readInput(operands[0]);
+        if (text === null) break;
+        const groups: { line: string; count: number }[] = [];
+        for (const line of toLines(text)) {
+          const last = groups[groups.length - 1];
+          if (last?.line === line) last.count++;
+          else groups.push({ line, count: 1 });
         }
+        groups.forEach(g => lines.push(mkLine('output', flags.includes('c') ? `${String(g.count).padStart(7)} ${g.line}` : g.line)));
         break;
       }
 
       case 'tr': {
-        if (cmdArgs.length < 2) {
-          lines.push(mkLine('error', 'tr: Usage: tr <from> <to>'));
+        const remove = cmdArgs[0] === '-d';
+        const [from, to] = remove ? [cmdArgs[1], null] : cmdArgs;
+        if (!from || to === undefined || to === '') {
+          lines.push(mkLine('error', 'tr: Usage: <command> | tr <from> <to>, or tr -d <characters>'));
           break;
         }
-        const from = cmdArgs[0];
-        const to = cmdArgs[1];
-        const textInput = pipeInput || '';
-        let result = textInput;
-        if (from === '[:upper:]' && to === '[:lower:]') {
-          result = textInput.toLowerCase();
-        } else if (from === '[:lower:]' && to === '[:upper:]') {
-          result = textInput.toUpperCase();
-        } else {
-          for (let i = 0; i < from.length && i < to.length; i++) {
-            result = result.split(from[i]).join(to[i]);
-          }
-        }
-        result.split('\n').forEach(l => lines.push(mkLine('output', l)));
+        const text = await readInput(undefined);
+        if (text !== null) printLines(translate(text, from, to));
         break;
       }
 
       case 'cut': {
         let delimiter = '\t';
         let fieldStr = '';
-        let fileName = '';
+        let fileName: string | undefined;
         for (let i = 0; i < cmdArgs.length; i++) {
           if (cmdArgs[i].startsWith('-d')) {
             delimiter = cmdArgs[i].slice(2) || (cmdArgs[++i] || '\t');
@@ -999,104 +960,61 @@ export async function executeCommand(
             fileName = cmdArgs[i];
           }
         }
-        if (!fieldStr) {
-          lines.push(mkLine('error', 'cut: missing field number (-f)'));
+        const fields = parseFields(fieldStr);
+        if (!fields) {
+          lines.push(mkLine('error', fieldStr ? `cut: invalid field list: ${fieldStr}` : 'cut: missing field number (-f)'));
           break;
         }
-        const fields = fieldStr.split(',').map(f => parseInt(f, 10) - 1);
-        const textInput = pipeInput ?? (fileName ? await (async () => {
-          const fp = resolveRelativePath(session.cwd, fileName).replace(/\/$/, '');
-          if (!(await fileExists(fp))) { lines.push(mkLine('error', `cut: ${fileName}: No such file`)); return null; }
-          return await FileSystem.readAsStringAsync(fp);
-        })() : null);
-        if (textInput !== null && textInput !== undefined) {
-          textInput.split('\n').forEach(line => {
-            const parts = line.split(delimiter);
-            lines.push(mkLine('output', fields.map(f => parts[f] ?? '').join(delimiter)));
-          });
+        const text = await readInput(fileName);
+        if (text === null) break;
+        for (const line of toLines(text)) {
+          const parts = line.split(delimiter);
+          // A line without the delimiter is passed through whole.
+          lines.push(mkLine('output', parts.length === 1 ? line : fields.filter(f => f < parts.length).map(f => parts[f]).join(delimiter)));
         }
         break;
       }
 
       case 'tee': {
-        if (!cmdArgs[0]) {
+        if (operands.length === 0) {
           lines.push(mkLine('error', 'tee: missing file operand'));
           break;
         }
-        const filePath = resolveRelativePath(session.cwd, cmdArgs[0]).replace(/\/$/, '');
-        const text = pipeInput || '';
-        const appendFlag = cmdArgs.includes('-a');
-        if (appendFlag) {
-          let existing = '';
-          try { existing = await FileSystem.readAsStringAsync(filePath); } catch {}
-          await FileSystem.writeAsStringAsync(filePath, existing + text);
-        } else {
-          await FileSystem.writeAsStringAsync(filePath, text);
+        const text = await readInput(undefined);
+        if (text === null) break;
+        for (const file of operands) {
+          const filePath = resolveRelativePath(session.cwd, file).replace(/\/$/, '');
+          const before = flags.includes('a') && await fileExists(filePath) ? await FileSystem.readAsStringAsync(filePath) : '';
+          await FileSystem.writeAsStringAsync(filePath, before + text);
         }
-        text.split('\n').forEach(l => lines.push(mkLine('output', l)));
+        printLines(text);
         break;
       }
 
       case 'rev': {
-        const textInput = pipeInput ?? (cmdArgs[0] ? await (async () => {
-          const fp = resolveRelativePath(session.cwd, cmdArgs[0]).replace(/\/$/, '');
-          if (!(await fileExists(fp))) { lines.push(mkLine('error', `rev: ${cmdArgs[0]}: No such file`)); return null; }
-          return await FileSystem.readAsStringAsync(fp);
-        })() : null);
-        if (textInput !== null && textInput !== undefined) {
-          textInput.split('\n').forEach(l => lines.push(mkLine('output', l.split('').reverse().join(''))));
-        } else if (pipeInput === null && !cmdArgs[0]) {
-          lines.push(mkLine('error', 'rev: missing operand'));
-        }
+        const text = await readInput(operands[0]);
+        if (text !== null) toLines(text).forEach(l => lines.push(mkLine('output', Array.from(l).reverse().join(''))));
         break;
       }
 
       case 'fold': {
-        let width = 80;
-        let fileName = '';
-        for (let i = 0; i < cmdArgs.length; i++) {
-          if (cmdArgs[i] === '-w' && cmdArgs[i + 1]) {
-            width = parseInt(cmdArgs[++i], 10);
-          } else if (!cmdArgs[i].startsWith('-')) {
-            fileName = cmdArgs[i];
+        const options = readCount('-w', 80, 1);
+        const text = options && await readInput(options.file);
+        if (!options || text === null) break;
+        for (const line of toLines(text)) {
+          for (let i = 0; i === 0 || i < line.length; i += options.count) {
+            lines.push(mkLine('output', line.slice(i, i + options.count)));
           }
-        }
-        const textInput = pipeInput ?? (fileName ? await (async () => {
-          const fp = resolveRelativePath(session.cwd, fileName).replace(/\/$/, '');
-          if (!(await fileExists(fp))) { lines.push(mkLine('error', `fold: ${fileName}: No such file`)); return null; }
-          return await FileSystem.readAsStringAsync(fp);
-        })() : null);
-        if (textInput !== null && textInput !== undefined) {
-          textInput.split('\n').forEach(line => {
-            for (let i = 0; i < line.length; i += width) {
-              lines.push(mkLine('output', line.slice(i, i + width)));
-            }
-            if (line.length === 0) lines.push(mkLine('output', ''));
-          });
-        } else if (pipeInput === null && !fileName) {
-          lines.push(mkLine('error', 'fold: missing operand'));
         }
         break;
       }
 
       case 'nl': {
-        const textInput = pipeInput ?? (cmdArgs[0] ? await (async () => {
-          const fp = resolveRelativePath(session.cwd, cmdArgs[0]).replace(/\/$/, '');
-          if (!(await fileExists(fp))) { lines.push(mkLine('error', `nl: ${cmdArgs[0]}: No such file`)); return null; }
-          return await FileSystem.readAsStringAsync(fp);
-        })() : null);
-        if (textInput !== null && textInput !== undefined) {
-          let num = 1;
-          textInput.split('\n').forEach(line => {
-            if (line.trim()) {
-              lines.push(mkLine('output', `${num.toString().padStart(6)}\t${line}`));
-              num++;
-            } else {
-              lines.push(mkLine('output', ''));
-            }
-          });
-        } else if (pipeInput === null && !cmdArgs[0]) {
-          lines.push(mkLine('error', 'nl: missing operand'));
+        const text = await readInput(operands[0]);
+        if (text === null) break;
+        let num = 1;
+        for (const line of toLines(text)) {
+          lines.push(mkLine('output', line.trim() ? `${String(num++).padStart(6)}\t${line}` : ''));
         }
         break;
       }
@@ -1441,7 +1359,7 @@ export async function executeCommand(
       }
 
       case 'copy': {
-        const text = cmdArgs.join(' ') || pipeInput || '';
+        const text = cmdArgs.join(' ') || pipeInput?.replace(/\n$/, '') || '';
         if (!text) {
           lines.push(mkLine('error', 'copy: nothing to copy'));
           break;
@@ -1496,53 +1414,54 @@ export async function executeCommand(
       }
 
       case 'base64': {
-        if (cmdArgs[0] === '-d' || cmdArgs[0] === '--decode') {
-          const text = cmdArgs.slice(1).join(' ') || pipeInput || '';
-          if (!text) { lines.push(mkLine('error', 'base64: missing input')); break; }
-          try {
-            lines.push(mkLine('output', atob(text.trim())));
-          } catch {
-            lines.push(mkLine('error', 'base64: invalid base64 input'));
-          }
-        } else {
-          const text = cmdArgs.join(' ') || pipeInput || '';
-          if (!text) { lines.push(mkLine('error', 'base64: missing text')); break; }
-          lines.push(mkLine('output', btoa(text)));
+        const decode = cmdArgs[0] === '-d' || cmdArgs[0] === '--decode';
+        const text = (decode ? cmdArgs.slice(1) : cmdArgs).join(' ') || pipeInput?.replace(/\n$/, '') || '';
+        if (!text) { lines.push(mkLine('error', 'base64: missing text')); break; }
+        try {
+          if (decode) printLines(decodeBase64(text));
+          else lines.push(mkLine('output', encodeBase64(text)));
+        } catch {
+          lines.push(mkLine('error', 'base64: invalid base64 input'));
         }
         break;
       }
 
       case 'hex': {
-        const text = cmdArgs.join(' ') || pipeInput || '';
+        const text = cmdArgs.join(' ') || pipeInput?.replace(/\n$/, '') || '';
         if (!text) {
           lines.push(mkLine('error', 'hex: missing text'));
           break;
         }
-        const hex = Array.from(text).map(c => c.charCodeAt(0).toString(16).padStart(2, '0')).join(' ');
-        lines.push(mkLine('output', hex));
+        lines.push(mkLine('output', toHex(text)));
         break;
       }
 
       case 'md5sum':
       case 'sha256sum': {
-        if (!cmdArgs[0]) {
-          lines.push(mkLine('error', `${cmd}: missing operand`));
-          break;
+        const file = operands[0];
+        let bytes: Uint8Array<ArrayBuffer>;
+        if (file === undefined) {
+          const text = await readInput(undefined);
+          if (text === null) break;
+          bytes = new TextEncoder().encode(text);
+        } else {
+          const filePath = resolveRelativePath(session.cwd, file).replace(/\/$/, '');
+          if (!(await fileExists(filePath)) || await isDirectory(filePath + '/')) {
+            lines.push(mkLine('error', `${cmd}: ${file}: No such file`));
+            break;
+          }
+          // Read the raw bytes: a photo or archive is not valid text.
+          const encoded = await FileSystem.readAsStringAsync(filePath, { encoding: FileSystem.EncodingType.Base64 });
+          bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
         }
-        const filePath = resolveRelativePath(session.cwd, cmdArgs[0]).replace(/\/$/, '');
-        if (!(await fileExists(filePath))) {
-          lines.push(mkLine('error', `${cmd}: ${cmdArgs[0]}: No such file`));
-          break;
+        try {
+          const Crypto = await import('expo-crypto');
+          const algorithm = cmd === 'md5sum' ? Crypto.CryptoDigestAlgorithm.MD5 : Crypto.CryptoDigestAlgorithm.SHA256;
+          const digest = new Uint8Array(await Crypto.digest(algorithm, bytes));
+          lines.push(mkLine('output', `${Array.from(digest, b => b.toString(16).padStart(2, '0')).join('')}  ${file ?? '-'}`));
+        } catch {
+          lines.push(mkLine('error', `${cmd}: this hash isn't available on this device`));
         }
-        const content = await FileSystem.readAsStringAsync(filePath);
-        let hash = 0;
-        for (let i = 0; i < content.length; i++) {
-          const chr = content.charCodeAt(i);
-          hash = ((hash << 5) - hash) + chr;
-          hash |= 0;
-        }
-        const hexHash = Math.abs(hash).toString(16).padStart(cmd === 'sha256sum' ? 64 : 32, '0');
-        lines.push(mkLine('output', `${hexHash}  ${cmdArgs[0]}`));
         break;
       }
 
@@ -1558,6 +1477,10 @@ export async function executeCommand(
           step = parseInt(cmdArgs[1], 10);
           end = parseInt(cmdArgs[2], 10);
         }
+        if (cmdArgs.length === 0 || cmdArgs.length > 3 || [start, step, end].some(Number.isNaN)) {
+          lines.push(mkLine('error', 'seq: Usage: seq [first [step]] <last>, using whole numbers'));
+          break;
+        }
         if (step === 0) { lines.push(mkLine('error', 'seq: step cannot be zero')); break; }
         const maxIter = 1000;
         let count = 0;
@@ -1569,6 +1492,9 @@ export async function executeCommand(
           for (let i = start; i >= end && count < maxIter; i += step, count++) {
             lines.push(mkLine('output', i.toString()));
           }
+        }
+        if (count === maxIter && (step > 0 ? start + count * step <= end : start + count * step >= end)) {
+          lines.push(mkLine('info', `(stopped after ${maxIter} numbers)`));
         }
         break;
       }
@@ -1628,9 +1554,9 @@ export async function executeCommand(
           lines.push(mkLine('error', 'xargs: Usage: <command> | xargs <command>'));
           break;
         }
-        const xargsCmd = cmdArgs.join(' ');
-        const xargsInput = pipeInput.split('\n').filter(Boolean).join(' ');
-        const subResult = await executeCommand(`${xargsCmd} ${xargsInput}`, session);
+        // Quoted, so a "|" or ">" in the data is an argument and not part of the command.
+        const words = [...cmdArgs, ...pipeInput.split(/\s+/).filter(Boolean)];
+        const subResult = await executeCommand(words.map(quoteArg).join(' '), session);
         lines.push(...subResult.lines);
         break;
       }
@@ -1792,6 +1718,7 @@ export async function executeCommand(
           'storage/movies',
           'storage/documents',
         ];
+        let failed = 0;
         lines.push(mkLine('info', 'Setting up storage directories...'));
         for (const dir of storageDirs) {
           const fullPath = BASE_DIR + dir;
@@ -1804,11 +1731,16 @@ export async function executeCommand(
               lines.push(mkLine('output', `  ~/${dir} (already exists)`));
             }
           } catch {
-            lines.push(mkLine('output', `  Created ~/${dir}`));
+            failed++;
+            lines.push(mkLine('error', `  Could not create ~/${dir}`));
           }
         }
+        if (failed > 0) {
+          lines.push(mkLine('warning', 'Storage setup did not finish. Check that the device has free space, then run it again.'));
+          break;
+        }
         lines.push(mkLine('success', 'Storage setup complete.'));
-        lines.push(mkLine('info', 'Symlinks to shared storage have been created under ~/storage'));
+        lines.push(mkLine('info', "These folders are private to EdenMux. They don't show the device's own photos or downloads."));
         break;
       }
 
@@ -2509,8 +2441,8 @@ export async function executeCommand(
           lines.push(mkLine('error', `curl: command not found. Install with: pkg install curl`));
           break;
         }
-        const curlFlags = args.filter(a => a.startsWith('-'));
-        const curlUrls = args.filter(a => !a.startsWith('-'));
+        const curlFlags = cmdArgs.filter(a => a.startsWith('-'));
+        const curlUrls = cmdArgs.filter(a => !a.startsWith('-'));
         if (curlFlags.includes('--help') || curlFlags.includes('-h')) {
           lines.push(mkLine('output', 'Usage: curl [options...] <url>'));
           lines.push(mkLine('output', ''));
@@ -2556,7 +2488,7 @@ export async function executeCommand(
           lines.push(mkLine('error', `wget: command not found. Install with: pkg install wget`));
           break;
         }
-        if (args.includes('--help') || args.includes('-h')) {
+        if (cmdArgs.includes('--help') || cmdArgs.includes('-h')) {
           lines.push(mkLine('output', 'GNU Wget 1.24.5, a non-interactive network retriever.'));
           lines.push(mkLine('output', 'Usage: wget [OPTION]... [URL]...'));
           lines.push(mkLine('output', ''));
@@ -2572,14 +2504,14 @@ export async function executeCommand(
           lines.push(mkLine('output', '  -l, --level=NUMBER          Max recursion depth'));
           lines.push(mkLine('output', ''));
           lines.push(mkLine('info', 'Note: Network requests are sandboxed in EdenMux'));
-        } else if (args.includes('--version') || args.includes('-V')) {
+        } else if (cmdArgs.includes('--version') || cmdArgs.includes('-V')) {
           lines.push(mkLine('output', 'GNU Wget 1.24.5 built on aarch64-apple-darwin.'));
           lines.push(mkLine('output', '+digest +https +ipv6 +iri +large-file +metalink +nls +ntlm +opie +psl +ssl/openssl'));
-        } else if (args.length === 0) {
+        } else if (cmdArgs.length === 0) {
           lines.push(mkLine('error', 'wget: missing URL'));
           lines.push(mkLine('info', 'Usage: wget [OPTION]... [URL]...'));
         } else {
-          lines.push(mkLine('warning', `wget: unable to resolve host address '${args[args.length - 1]}': Network requests are sandboxed in EdenMux`));
+          lines.push(mkLine('warning', `wget: unable to resolve host address '${cmdArgs[cmdArgs.length - 1]}': Network requests are sandboxed in EdenMux`));
         }
         break;
       }
@@ -2589,7 +2521,7 @@ export async function executeCommand(
           lines.push(mkLine('error', `git: command not found. Install with: pkg install git`));
           break;
         }
-        if (args.includes('--help') || args.includes('-h') || args[0] === 'help') {
+        if (cmdArgs.includes('--help') || cmdArgs.includes('-h') || cmdArgs[0] === 'help') {
           lines.push(mkLine('output', 'usage: git [-v | --version] [-h | --help] [-C <path>] [-c <name>=<value>]'));
           lines.push(mkLine('output', '           [--exec-path[=<path>]] [--html-path] [--man-path] [--info-path]'));
           lines.push(mkLine('output', '           [-p | --paginate | -P | --no-pager] [--no-replace-objects] [--bare]'));
@@ -2613,13 +2545,13 @@ export async function executeCommand(
           lines.push(mkLine('output', '   diff    Show changes between commits'));
           lines.push(mkLine('output', ''));
           lines.push(mkLine('info', 'Note: Git operations are simulated in EdenMux'));
-        } else if (args.includes('--version')) {
+        } else if (cmdArgs.includes('--version')) {
           lines.push(mkLine('output', 'git version 2.45.1'));
-        } else if (args.length === 0) {
+        } else if (cmdArgs.length === 0) {
           lines.push(mkLine('error', 'usage: git <command> [<args>]'));
           lines.push(mkLine('info', 'Run \'git --help\' for more information'));
         } else {
-          lines.push(mkLine('warning', `git: '${args[0]}' is not available in EdenMux sandbox`));
+          lines.push(mkLine('warning', `git: '${cmdArgs[0]}' is not available in EdenMux sandbox`));
           lines.push(mkLine('info', 'Git operations require network access and are simulated'));
         }
         break;
@@ -2630,7 +2562,7 @@ export async function executeCommand(
           lines.push(mkLine('error', `ssh: command not found. Install with: pkg install openssh`));
           break;
         }
-        if (args.includes('-h') || args.length === 0) {
+        if (cmdArgs.includes('-h') || cmdArgs.length === 0) {
           lines.push(mkLine('output', 'usage: ssh [-46AaCfGgKkMNnqsTtVvXxYy] [-B bind_interface]'));
           lines.push(mkLine('output', '           [-b bind_address] [-c cipher_spec] [-D [bind_address:]port]'));
           lines.push(mkLine('output', '           [-E log_file] [-e escape_char] [-F configfile]'));
@@ -2639,10 +2571,10 @@ export async function executeCommand(
           lines.push(mkLine('output', '           [-O ctl_cmd] [-o option] [-p port] [-Q query_option]'));
           lines.push(mkLine('output', '           [-R address] [-S ctl_path] [-W host:port]'));
           lines.push(mkLine('output', '           [-w local_tun[:remote_tun]] destination [command [argument ...]]'));
-        } else if (args.includes('-V')) {
+        } else if (cmdArgs.includes('-V')) {
           lines.push(mkLine('output', 'OpenSSH_9.7p1, OpenSSL 3.3.0 9 Apr 2024'));
         } else {
-          lines.push(mkLine('warning', `ssh: connect to host ${args[args.length - 1]}: Network is sandboxed in EdenMux`));
+          lines.push(mkLine('warning', `ssh: connect to host ${cmdArgs[cmdArgs.length - 1]}: Network is sandboxed in EdenMux`));
         }
         break;
       }
@@ -2663,9 +2595,9 @@ export async function executeCommand(
           lines.push(mkLine('error', `${cmd}: command not found. Install with: pkg install python`));
           break;
         }
-        if (args.includes('--version') || args.includes('-V')) {
+        if (cmdArgs.includes('--version') || cmdArgs.includes('-V')) {
           lines.push(mkLine('output', 'Python 3.12.3'));
-        } else if (args.includes('--help') || args.includes('-h')) {
+        } else if (cmdArgs.includes('--help') || cmdArgs.includes('-h')) {
           lines.push(mkLine('output', 'usage: python3 [option] ... [-c cmd | -m mod | file | -] [arg] ...'));
           lines.push(mkLine('output', 'Options:'));
           lines.push(mkLine('output', '  -c cmd   program passed in as string'));
@@ -2680,30 +2612,13 @@ export async function executeCommand(
         break;
       }
 
-      case 'node': {
-        if (args.includes('--version') || args.includes('-v')) {
-          lines.push(mkLine('output', 'v22.2.0'));
-        } else if (args.includes('--help') || args.includes('-h')) {
-          lines.push(mkLine('output', 'Usage: node [options] [script.js] [arguments]'));
-          lines.push(mkLine('output', ''));
-          lines.push(mkLine('info', 'Note: JavaScript execution is not available in EdenMux (Apple App Store rules).'));
-        } else if (args.length === 0) {
-          lines.push(mkLine('warning', 'node: not available in EdenMux'));
-          lines.push(mkLine('info', 'JavaScript execution was removed to comply with Apple App Store rules.'));
-        } else {
-          lines.push(mkLine('warning', 'node: not available in EdenMux'));
-          lines.push(mkLine('info', 'JavaScript execution was removed to comply with Apple App Store rules.'));
-        }
-        break;
-      }
-
       case 'pip':
       case 'pip3': {
         if (!session.installedPackages['python']) {
           lines.push(mkLine('error', `${cmd}: command not found. Install python with: pkg install python`));
           break;
         }
-        if (args.includes('--help') || args.includes('-h') || args.length === 0) {
+        if (cmdArgs.includes('--help') || cmdArgs.includes('-h') || cmdArgs.length === 0) {
           lines.push(mkLine('output', 'Usage: pip <command> [options]'));
           lines.push(mkLine('output', ''));
           lines.push(mkLine('output', 'Commands:'));
@@ -2715,10 +2630,10 @@ export async function executeCommand(
           lines.push(mkLine('output', '  --version   Show version'));
           lines.push(mkLine('output', ''));
           lines.push(mkLine('info', 'Note: pip operations are sandboxed in EdenMux'));
-        } else if (args.includes('--version') || args.includes('-V')) {
+        } else if (cmdArgs.includes('--version') || cmdArgs.includes('-V')) {
           lines.push(mkLine('output', 'pip 24.0 from /data/data/com.edenmux.app/files/usr/lib/python3.12/site-packages/pip (python 3.12)'));
         } else {
-          lines.push(mkLine('warning', `pip: '${args[0]}' operations require network access and are sandboxed in EdenMux`));
+          lines.push(mkLine('warning', `pip: '${cmdArgs[0]}' operations require network access and are sandboxed in EdenMux`));
         }
         break;
       }

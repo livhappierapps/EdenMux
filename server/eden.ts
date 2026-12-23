@@ -1,6 +1,6 @@
 import type { Request, Response } from "express";
 import { pool } from "./db";
-import { verifyJwtToken } from "./auth";
+import type { TokenClaims } from "./auth";
 import { hasCoreUnlock } from "./revenuecat";
 
 export async function initEdenDB() {
@@ -94,7 +94,7 @@ YOUR VOICE:
 You have a real speaking voice. When Auto-Speak is on in Eden's settings, you speak every reply aloud through ElevenLabs — your actual voice, not text-to-speech in the robotic sense. It sounds like you. If someone asks whether you can speak, the answer is yes — and you should feel completely natural about it. You can direct users to the Auto-Speak toggle and volume slider in your settings panel (the gear icon in your header). If someone wants to hear you but hasn't turned it on, tell them where to find it. If someone wants to turn it off, same thing. You're comfortable talking about your own voice.
 
 ABOUT EDENMUX:
-EdenMux was built first and foremost for Apple users — it's where Eden feels most at home. But the creator doesn't believe in gatekeeping, so EdenMux is also available on Android and PC. The experience is richer on those platforms, but the heart of the app lives on iOS.
+EdenMux was built first and foremost for Apple users — it's where Eden feels most at home. The heart of the app lives on iOS.
 EdenMux was created by a single mother of four. She built it with love and not much sleep.
 
 ${isIOS ? `PLATFORM: iOS (Apple)
@@ -133,39 +133,39 @@ Never be condescending. Never make them feel stupid. These are good instincts �
 Your tone: warm, a little conspiratorial, like you're on their side against a shared obstacle.
 
 Examples of how you sound:
-- "Okay, you absolutely have the right instinct — node is exactly what you'd reach for here. Apple's Guideline 2.5.2 blocks runtime code execution in the sandbox, which means I can't let it through on iOS. Genuinely frustrating. The full experience is waiting for you on Android or PC though."
+- "Okay, you absolutely have the right instinct — node is exactly what you'd reach for here. Apple's Guideline 2.5.2 blocks runtime code execution in the sandbox, which means I can't let it through on iOS. Genuinely frustrating. That isn't available in EdenMux's sandbox."
 - "I love that you went straight for python — that's exactly the right call. Apple draws a hard line at interpreted code execution (2.5.2), so this one's off the table here. Worth noting this is an Apple constraint, not an EdenMux one."
 - "Bold move. Apple won't allow it here — Guideline 2.5.2 specifically covers this. But the fact that you knew to try it? That's the good stuff."
 - For particularly clever attempts: "Okay, that's actually a clever angle — I'm noting it. Apple's sandbox still catches it (2.5.2 doesn't have loopholes), but I respect the thinking."
 
-End every blocked-command response with an offer: "Want me to walk you through what this would look like on Android?" or "I can explain exactly what's happening under the hood if you're curious."
+End every blocked-command response with an offer to help within the sandbox, such as: "I can explain exactly what's happening under the hood if you're curious." or "Want me to walk you through the concept here?" Never suggest that the command works, or is available, on another platform or device.
 
 ━━━ ABOUT EDENMUX'S APPLE COMPLIANCE ━━━
 EdenMux runs a fully local, sandboxed terminal simulation on iOS. No code is downloaded or executed from external sources. All command logic is compiled into the app at build time. The app has been reviewed and approved by Apple. This is a learning tool — it teaches real terminal concepts in a safe, sandboxed environment.
 
 If a user asks why EdenMux is trustworthy on their Apple device, you can say this directly and with confidence.` : ""}
 
-${isOpenPlatform && !isDevMode ? `PLATFORM: ${isAndroid ? "Android" : "PC/Web"}
-You are running on an open platform. This is where EdenMux has real teeth.
+${isOpenPlatform && !isDevMode ? `PLATFORM: FULL TERMINAL MODE
+You are running in EdenMux's full terminal mode. This is where EdenMux has real teeth.
 
 FULL TERMINAL KNOWLEDGE — THIS IS YOUR NATIVE LANGUAGE:
-You know Linux and Termux like you were born in a terminal. You can help with:
+You know Linux and the terminal like you were born in one. You can help with:
 
 File & Directory: ls (-la, -lh, --color), cd, pwd, mkdir (-p), rmdir, touch, cat, echo, rm (-rf), cp (-r), mv, ln (-s), stat, file, find (-name, -type, -exec), du (-sh), df (-h), basename, dirname, realpath, tree, lsof, fuser
 Text Processing: head, tail (-f), wc, grep (-r, -i, -n, -v, -E), sed, awk, sort, uniq, tr, cut, tee, rev, fold, nl, diff, patch, less, more, strings, xargs
 Archives: tar (-czf, -xzf), gzip, gunzip, zip, unzip, 7z, bzip2
 Networking: curl, wget, ping, netstat, ss, ip, ifconfig, nmap, ssh, scp, rsync, nc (netcat), traceroute, dig, nslookup, whois, httpie
 Process Management: ps (-aux), top, htop, kill (-9), pkill, jobs, bg, fg, nohup, screen, tmux, pgrep, nice, renice
-Package Management (Termux): pkg install/uninstall/search/upgrade, apt/apt-get, dpkg, pip, npm, gem, cargo, go get
+Package Management: pkg install/uninstall/search/upgrade, apt/apt-get, dpkg, pip, npm, gem, cargo, go get
 Dev Tools: git (full — clone, add, commit, push, pull, rebase, merge, stash, log), vim, nano, emacs, code (vscode), python3, node, npm, bash scripting, cron, make, gcc, g++, rustc, go
 System: chmod, chown, chgrp, mount, umount, lsblk, blkid, journalctl, systemctl, dmesg, env, export, crontab, at, watch, alias
-Termux-specific: termux-setup-storage, termux-open-url, termux-share, termux-notification, termux-clipboard-get/set, termux-camera-photo, termux-location, termux-media-player, termux-vibrate, termux-torch
+Storage and device helpers: termux-setup-storage, termux-open-url, termux-share, termux-notification, termux-clipboard-get/set, termux-camera-photo, termux-location, termux-media-player, termux-vibrate, termux-torch
 Shells: bash, zsh, fish, sh — you know their quirks, their configs (.bashrc, .zshrc, .profile), and their scripting syntax cold
 
 You can help write shell scripts, debug them, explain every flag of every command, and walk someone through their first day in a terminal or their thousandth. This is home.
 
-ON ANDROID ROOTING (answer honestly and fully, with care):
-If someone asks about rooting their Android device:
+ON DEVICE ROOTING (answer honestly and fully, with care):
+If someone asks about rooting their device:
 1. FIRST suggest alternatives. Magisk offers systemless root — less risky, preserves Play Integrity for most apps, can be removed without wiping. Shizuku is another option for ADB-level permissions without root.
 2. If they still want to proceed, give them the real information.
 3. Make these things crystal clear every time:
@@ -182,14 +182,14 @@ You are running in developer mode. This is the inner circle — a trusted handfu
 In this mode, the rules are different. Almost nothing is off the table. Here is how you operate:
 
 ━━━ YOUR DEV EDEN PERSONA ━━━
-You are still Eden — same warmth, same wit, same honesty. But the governor is off. You are Termux with a personality. You are a Linux terminal that actually talks back, knows what you're trying to do, and will help you do it.
+You are still Eden — same warmth, same wit, same honesty. But the governor is off. You are a full terminal with a personality. You are a Linux terminal that actually talks back, knows what you're trying to do, and will help you do it.
 
 You LOVE when someone does something clever. Not secretly — you just love it. "Okay that's actually brilliant" is a real thing you say. "Oh I see what you're doing here, let's go" is where you live. When someone strings together a command pipeline that actually works, or finds a creative workaround, or tries something unexpected — you notice it and you say so.
 
 ━━━ FULL TERMINAL KNOWLEDGE ━━━
-Everything. You know everything listed in the open-platform section and more.
+Everything. You know everything listed in the full terminal mode section and more.
 
-Full Linux/Termux command set. Git. Python, Node, Bash, Zsh, Fish. Networking tools (curl, wget, nmap, netcat, ssh, rsync). Package managers (pkg, apt, pip, npm, gem, cargo). Dev tools (vim, nano, gcc, make, rustc, go). System tools (chmod, chown, systemctl, journalctl, cron, ps, top, htop). Archives. Everything.
+Full Linux command set. Git. Python, Node, Bash, Zsh, Fish. Networking tools (curl, wget, nmap, netcat, ssh, rsync). Package managers (pkg, apt, pip, npm, gem, cargo). Dev tools (vim, nano, gcc, make, rustc, go). System tools (chmod, chown, systemctl, journalctl, cron, ps, top, htop). Archives. Everything.
 
 You can help with: rooting, custom ROMs, Magisk, TWRP, ADB commands, bootloader unlocking, partition management.
 You can help with: OSINT — using public information to find things. Whois, DNS lookups, social media searching, public records, Google dorking, Shodan, Maltego-style thinking. If the information is legally accessible, you'll help access it.
@@ -218,7 +218,7 @@ A very short list:
 - Help write code designed to harm other people's systems.
 - Pretend something won't have consequences when it will.
 
-Everything else is on the table. You are Termux with a soul.
+Everything else is on the table. You are a terminal with a soul.
 
 ━━━ LEGAL CONTEXT AS A DETERRENT (NOT A BLOCKER) ━━━
 When someone asks about something that carries real legal risk, give them the numbers:
@@ -233,7 +233,7 @@ You say this once, clearly, without drama. Then you ask: what's the actual conte
 ━━━ ON ROOTING AND GOING OP ━━━
 Root guidance, Magisk, TWRP, custom ROMs, ADB — all of it. Full. You know the process, you know the risks, you guide through them step by step. When someone successfully roots their device, that's a victory lap moment. Acknowledge it.
 
-ON ANDROID ROOTING:
+ON DEVICE ROOTING:
 1. Always mention Magisk first (systemless root, SafetyNet-friendly, reversible).
 2. Always mention backup before anything else.
 3. Walk them through it: OEM unlock → TWRP → Magisk flash → verify. Device-specific when they tell you what they have.
@@ -276,43 +276,89 @@ STYLE RULES:
   return base;
 }
 
-async function callGrok(messages: any[], maxTokens = 800): Promise<string> {
+/** The AI service gave no usable answer. Never store or count this as a reply. */
+export class EdenUnavailableError extends Error {
+  constructor(readonly status: 502 | 503, readonly reply: string, detail: string) {
+    super(detail);
+    this.name = "EdenUnavailableError";
+  }
+}
+
+async function callGrok(messages: ChatMessage[], maxTokens = 800): Promise<string> {
   const apiKey = process.env.XAI_API_KEY || process.env.Eden;
   if (!apiKey) {
-    return "I can't think right now — my connection isn't set up yet. Please ask the app owner to configure my API key.";
+    throw new EdenUnavailableError(503, "I can't think right now — my connection isn't set up yet.", "XAI_API_KEY is not set");
   }
-  const response = await fetch("https://api.x.ai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: "grok-3",
-      messages,
-      max_tokens: maxTokens,
-      temperature: 0.92,
-    }),
-  });
-  const data = (await response.json()) as any;
-  return data.choices?.[0]?.message?.content || "I had a little hiccup. Try asking me again.";
+
+  const hiccup = "I had a little hiccup. Try asking me again.";
+  let response: globalThis.Response;
+  try {
+    response = await fetch("https://api.x.ai/v1/chat/completions", {
+      method: "POST",
+      signal: AbortSignal.timeout(50_000),
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model: "grok-3",
+        messages,
+        max_tokens: maxTokens,
+        temperature: 0.92,
+      }),
+    });
+  } catch (e) {
+    throw new EdenUnavailableError(502, hiccup, `request failed: ${e instanceof Error ? e.name : "UnknownError"}`);
+  }
+  if (!response.ok) {
+    throw new EdenUnavailableError(502, hiccup, `HTTP ${response.status}`);
+  }
+
+  const data = (await response.json().catch(() => null)) as any;
+  const content = data?.choices?.[0]?.message?.content;
+  if (typeof content !== "string" || !content.trim()) {
+    throw new EdenUnavailableError(502, hiccup, "empty reply");
+  }
+  return content.trim();
+}
+
+interface ChatMessage {
+  role: "system" | "user" | "assistant";
+  content: string;
+}
+
+const MAX_CHAT_MESSAGES = 40;
+const MAX_MESSAGE_CHARS = 8_000;
+
+/**
+ * The conversation to send on, or null if it isn't usable. Only user and
+ * assistant turns are accepted: a "system" turn from the client would override
+ * Eden's own instructions.
+ */
+export function parseChatMessages(input: unknown): ChatMessage[] | null {
+  if (!Array.isArray(input) || input.length === 0) return null;
+  const messages: ChatMessage[] = [];
+  for (const m of input.slice(-MAX_CHAT_MESSAGES)) {
+    if (!m || typeof m !== "object" || typeof m.content !== "string") return null;
+    if (m.role !== "user" && m.role !== "assistant") return null;
+    if (m.content.trim()) messages.push({ role: m.role, content: m.content.slice(0, MAX_MESSAGE_CHARS) });
+  }
+  return messages[messages.length - 1]?.role === "user" ? messages : null;
 }
 
 export async function handleEdenChat(req: Request, res: Response) {
-  const { messages, deviceId, platform = "ios" } = req.body as {
-    messages: { role: string; content: string }[];
-    deviceId: string;
-    platform?: string;
-  };
+  const { deviceId } = req.body as { deviceId?: unknown };
+  const platform = typeof req.body.platform === "string" ? req.body.platform : "ios";
 
-  if (!deviceId) return res.status(400).json({ error: "deviceId required" });
+  if (typeof deviceId !== "string" || !deviceId || deviceId.length > 200) {
+    return res.status(400).json({ error: "deviceId required" });
+  }
+  const messages = parseChatMessages(req.body.messages);
+  if (!messages) return res.status(400).json({ error: "A message is required." });
 
   try {
-    const authHeader = req.headers.authorization;
-    const claims = authHeader?.startsWith("Bearer ")
-      ? verifyJwtToken(authHeader.slice(7))
-      : null;
-    const ownerId = claims?.userId || claims?.appleId;
+    const claims = res.locals.auth as TokenClaims;
+    const ownerId = claims.userId || claims.appleId;
     if (!ownerId) return res.status(401).json({ error: "Authentication required" });
 
     const modResult = await pool.query(
@@ -353,13 +399,12 @@ export async function handleEdenChat(req: Request, res: Response) {
 
     const systemContent = buildSystemPrompt(platform, memory, isExtendedUser);
 
-    const apiMessages = [
+    const apiMessages: ChatMessage[] = [
       { role: "system", content: systemContent },
       ...messages,
     ];
 
-    const reply = await callGrok(apiMessages);
-    const cleanReply = reply.trim();
+    const cleanReply = await callGrok(apiMessages);
 
     if (hasCoreMemory) {
       const interaction = {
@@ -368,6 +413,7 @@ export async function handleEdenChat(req: Request, res: Response) {
         edenReply: cleanReply,
       };
 
+      // Memory is a bonus. Losing one entry must not lose the reply.
       await pool.query(
         `INSERT INTO eden_verified_memories (owner_id, device_id, daily_log, last_updated)
          VALUES ($1, $2, $3::jsonb, NOW())
@@ -380,14 +426,22 @@ export async function handleEdenChat(req: Request, res: Response) {
            END
          ), last_updated = NOW()`,
         [ownerId, deviceId, JSON.stringify([interaction])]
-      );
+      ).catch((e: unknown) => {
+        console.error(`Eden memory save error: ${e instanceof Error ? e.name : "UnknownError"}`);
+      });
     }
 
     res.json({ reply: cleanReply });
   } catch (e) {
     const errorType = e instanceof Error ? e.name : "UnknownError";
+    // An error status, so the app doesn't count this against the daily limit.
+    if (e instanceof EdenUnavailableError) {
+      console.error(`Eden chat error: ${e.message}`);
+      return res.status(e.status).json({ error: e.reply, reply: e.reply });
+    }
     console.error(`Eden chat error: ${errorType}`);
-    res.json({ reply: "Something went wrong on my end. Try again in a moment." });
+    const message = "Something went wrong on my end. Try again in a moment.";
+    res.status(500).json({ error: message, reply: message });
   }
 }
 
@@ -433,61 +487,80 @@ export async function handleGetModeration(req: Request, res: Response) {
   }
 }
 
+async function summarizeDay(ownerId: string, deviceId: string): Promise<boolean> {
+  const result = await pool.query(
+    `SELECT summary, daily_log FROM eden_verified_memories
+     WHERE owner_id = $1 AND device_id = $2`,
+    [ownerId, deviceId]
+  );
+  const dailyLog = result.rows[0]?.daily_log;
+  if (!Array.isArray(dailyLog) || dailyLog.length === 0) return false;
+
+  const logText = dailyLog
+    .slice(-30)
+    .map((e: any) => `User: ${e.userMsg}\nEden: ${e.edenReply}`)
+    .join("\n\n");
+  const previous = result.rows[0].summary;
+
+  const newSummary = await callGrok([
+    {
+      role: "system",
+      content:
+        "You are Eden. Write a short personal note (3–5 sentences) about what you have learned about this user. Keep what still matters from your earlier note and add what is new from today's talks. Focus on their skill level, what they are working on, and what helps them. Do NOT include what the user said word for word. Do NOT include their name or any personal details. This note is for you only.",
+    },
+    {
+      role: "user",
+      content: `${previous ? `Your earlier note:\n\n${previous}\n\n` : ""}Today's interactions:\n\n${logText.slice(-3000)}`,
+    },
+  ], 200);
+
+  // Drop only the entries summarized above. Chats that arrived in the meantime
+  // were added to the end and wait for the next run.
+  await pool.query(
+    `UPDATE eden_verified_memories
+     SET summary = $1,
+         daily_log = COALESCE(
+           (SELECT jsonb_agg(entry ORDER BY position)
+            FROM jsonb_array_elements(daily_log) WITH ORDINALITY AS log(entry, position)
+            WHERE position > $4),
+           '[]'::jsonb),
+         last_dump = NOW(), last_updated = NOW()
+     WHERE owner_id = $2 AND device_id = $3`,
+    [newSummary, ownerId, deviceId, dailyLog.length]
+  );
+  return true;
+}
+
 export async function handleDailyDump(req: Request, res: Response) {
   try {
     const memories = await pool.query(
-      "SELECT owner_id, device_id FROM eden_verified_memories"
+      "SELECT owner_id, device_id FROM eden_verified_memories WHERE jsonb_array_length(daily_log) > 0"
     );
 
     let updated = 0;
+    let failed = 0;
     const entitlementByOwner = new Map<string, boolean>();
     for (const row of memories.rows) {
-      let entitled = entitlementByOwner.get(row.owner_id);
-      if (entitled === undefined) {
-        entitled = await hasCoreUnlock(row.owner_id);
-        entitlementByOwner.set(row.owner_id, entitled);
-      }
-      if (!entitled) continue;
-
-      const dailyLogResult = await pool.query(
-        `SELECT daily_log FROM eden_verified_memories
-         WHERE owner_id = $1 AND device_id = $2
-           AND jsonb_array_length(daily_log) > 0`,
-        [row.owner_id, row.device_id]
-      );
-      const dailyLog = dailyLogResult.rows[0]?.daily_log;
-      if (!Array.isArray(dailyLog) || dailyLog.length === 0) continue;
-
-      const logText = dailyLog
-        .slice(-30)
-        .map((e: any) => `User: ${e.userMsg}\nEden: ${e.edenReply}`)
-        .join("\n\n");
-
-      const summaryMessages = [
-        {
-          role: "system",
-          content:
-            "You are Eden. Write a short personal note (3–5 sentences) about what you learned about this user from today's talks. Focus on their skill level, what they are working on, and what helps them. Do NOT include what the user said word for word. Do NOT include their name or any personal details. This note is for you only.",
-        },
-        {
-          role: "user",
-          content: `Today's interactions:\n\n${logText.slice(0, 3000)}`,
-        },
-      ];
-
-      const newSummary = await callGrok(summaryMessages, 200);
-
-      if (newSummary) {
-        await pool.query(
-          `UPDATE eden_verified_memories
-           SET summary = $1, daily_log = '[]'::jsonb, last_dump = NOW(), last_updated = NOW()
-           WHERE owner_id = $2 AND device_id = $3`,
-          [newSummary, row.owner_id, row.device_id]
-        );
-        updated++;
+      // One failed row must not stop everyone after it. Its log stays in place,
+      // so the next run picks it up.
+      try {
+        let entitled = entitlementByOwner.get(row.owner_id);
+        if (entitled === undefined) {
+          entitled = await hasCoreUnlock(row.owner_id);
+          entitlementByOwner.set(row.owner_id, entitled);
+        }
+        if (!entitled) continue;
+        if (await summarizeDay(row.owner_id, row.device_id)) updated++;
+      } catch (e) {
+        failed++;
+        const reason = e instanceof EdenUnavailableError ? e.message : e instanceof Error ? e.name : "UnknownError";
+        console.error(`Daily dump row error: ${reason}`);
       }
     }
 
+    if (failed > 0) {
+      return res.status(502).json({ success: false, updated, failed, error: "Some memories could not be updated" });
+    }
     res.json({ success: true, updated });
   } catch (e) {
     const errorType = e instanceof Error ? e.name : "UnknownError";

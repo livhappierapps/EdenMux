@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
-import { apiRequest } from '@/lib/query-client';
+import { AppState, Platform } from 'react-native';
+import { ApiError, apiRequest, requestErrorMessage } from '@/lib/query-client';
 import { useAuth } from '@/lib/auth-context';
 
 export interface EdenMessage {
@@ -9,6 +9,8 @@ export interface EdenMessage {
   role: 'user' | 'eden';
   content: string;
   timestamp: number;
+  /** A problem report rather than something Eden said. Not spoken, saved or sent back to her. */
+  isError?: boolean;
 }
 
 export interface ModerationStatus {
@@ -71,8 +73,26 @@ function genId(): string {
   return Date.now().toString() + Math.random().toString(36).substr(2, 6);
 }
 
+/** The user's own calendar day, so the free limit resets at their midnight. */
 function todayString(): string {
-  return new Date().toISOString().slice(0, 10);
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+}
+
+const historyKey = (userId: string) => `${CHAT_HISTORY_KEY}:${userId}`;
+
+function systemMessage(content: string, isError = false): EdenMessage {
+  return { id: genId(), role: 'eden', content, timestamp: Date.now(), ...(isError ? { isError } : {}) };
+}
+
+function chatErrorMessage(e: unknown): string {
+  if (e instanceof ApiError) {
+    if (e.status === 401) return 'Your session has ended. Sign out from the terminal bar, sign back in, and I\'ll be right here.';
+    if (e.status === 429 || e.status === 503 || e.status === 502) return e.message;
+    return 'Something went wrong on my end. Try again in a moment.';
+  }
+  return `I couldn't reach my garden. ${requestErrorMessage(e)}`;
 }
 
 export function EdenProvider({ children }: { children: React.ReactNode }) {
@@ -89,6 +109,11 @@ export function EdenProvider({ children }: { children: React.ReactNode }) {
   const [dailyCount, setDailyCount] = useState(0);
   const [coreUnlocked, setCoreUnlockedState] = useState(false);
   const errorCooldown = useRef(false);
+  const userId = user?.userId ?? null;
+  const token = user?.token;
+  const userIdRef = useRef(userId);
+  // Whose conversation `messages` holds. Null while one is being loaded.
+  const [chatOwner, setChatOwner] = useState<string | null>(null);
 
   const isAtDailyLimit = !coreUnlocked && !user?._p && dailyCount >= FREE_DAILY_LIMIT;
 
@@ -102,16 +127,85 @@ export function EdenProvider({ children }: { children: React.ReactNode }) {
     initEden();
   }, []);
 
-  async function saveChatHistory(msgs: EdenMessage[]) {
+  // Each account has its own conversation. Without this, whoever signed in next
+  // on the same phone saw the last person's chat.
+  useEffect(() => {
+    userIdRef.current = userId;
+    setChatOwner(null);
+    setMessages([]);
+    setPendingGreetingState(null);
+    setIsThinking(false);
+    if (!userId) {
+      setIsOpen(false);
+      setModeration(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      const history = await loadChatHistory(userId);
+      const firstOpen = history.length === 0 ? await isFirstOpen() : false;
+      if (cancelled) return;
+      if (history.length > 0) {
+        setMessages(history);
+      } else {
+        const greeting = firstOpen
+          ? "Hello, I'm Eden. The Goddess in charge of this garden. I'm here to walk you through my garden and explain the rules according to Apple, answer all your questions, assist you with errors you encounter, and anything else you could possibly ever need in the EdenMux app. Just tap my icon if you ever need me. Let's jump in!"
+          : "Hello again! I'm always here to walk you through my garden. Let me know if you need anything.";
+        setMessages([systemMessage(greeting)]);
+        setPendingGreetingState(greeting);
+      }
+      setChatOwner(userId);
+    })();
+    return () => { cancelled = true; };
+  }, [userId]);
+
+  useEffect(() => {
+    if (!isPrivileged || !chatOwner || chatOwner !== userId) return;
+    if (!messages.some(m => m.role === 'user')) return;
+    AsyncStorage.setItem(
+      historyKey(chatOwner),
+      JSON.stringify(messages.filter(m => !m.isError).slice(-50)),
+    ).catch(() => {});
+  }, [messages, chatOwner, userId, isPrivileged]);
+
+  useEffect(() => {
+    if (deviceId && token) checkModeration(deviceId, token);
+  }, [deviceId, token]);
+
+  // The free limit must reset at midnight even if the app is never closed.
+  useEffect(() => {
+    let day = todayString();
+    const checkDay = () => {
+      if (todayString() === day) return;
+      day = todayString();
+      loadDailyCount();
+    };
+    const timer = setInterval(checkDay, 60_000);
+    const sub = AppState.addEventListener('change', next => { if (next === 'active') checkDay(); });
+    return () => { clearInterval(timer); sub.remove(); };
+  }, []);
+
+  async function isFirstOpen(): Promise<boolean> {
     try {
-      const toSave = msgs.slice(-50);
-      await AsyncStorage.setItem(CHAT_HISTORY_KEY, JSON.stringify(toSave));
+      if (await AsyncStorage.getItem(STORAGE_KEYS.firstOpen)) return false;
+      await AsyncStorage.setItem(STORAGE_KEYS.firstOpen, 'true');
     } catch {}
+    return true;
   }
 
-  async function loadChatHistory(): Promise<EdenMessage[]> {
+  async function loadChatHistory(owner: string): Promise<EdenMessage[]> {
     try {
-      const raw = await AsyncStorage.getItem(CHAT_HISTORY_KEY);
+      let raw = await AsyncStorage.getItem(historyKey(owner));
+      // Older builds kept one history for the whole device. It goes to the
+      // account that is signed in when this build first runs.
+      const legacy = await AsyncStorage.getItem(CHAT_HISTORY_KEY);
+      if (legacy) {
+        if (!raw) {
+          raw = legacy;
+          await AsyncStorage.setItem(historyKey(owner), legacy);
+        }
+        await AsyncStorage.removeItem(CHAT_HISTORY_KEY);
+      }
       if (raw) {
         const parsed = JSON.parse(raw) as EdenMessage[];
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -175,39 +269,18 @@ export function EdenProvider({ children }: { children: React.ReactNode }) {
       const autoSpeak = await AsyncStorage.getItem(STORAGE_KEYS.autoSpeak);
       if (autoSpeak !== null) setIsAutoSpeakState(autoSpeak === 'true');
 
-      const firstOpen = await AsyncStorage.getItem(STORAGE_KEYS.firstOpen);
-
-      const history = await loadChatHistory();
-      if (history.length > 0) {
-        setMessages(history);
-      } else {
-        const greetingContent = firstOpen
-          ? "Hello again! I'm always here to walk you through my garden. Let me know if you need anything."
-          : "Hello, I'm Eden. The Goddess in charge of this garden. I'm here to walk you through my garden and explain the rules according to Apple, answer all your questions, assist you with errors you encounter, and anything else you could possibly ever need in the EdenMux app. Just tap my icon if you ever need me. Let's jump in!";
-        if (!firstOpen) {
-          await AsyncStorage.setItem(STORAGE_KEYS.firstOpen, 'true');
-        }
-        const welcome: EdenMessage = {
-          id: genId(),
-          role: 'eden',
-          content: greetingContent,
-          timestamp: Date.now(),
-        };
-        setMessages([welcome]);
-        setPendingGreetingState(greetingContent);
-      }
-
-      await Promise.all([
-        checkModeration(id),
-        loadDailyCount(),
-      ]);
-    } catch {}
+      await loadDailyCount();
+    } catch {
+      // Storage failed: still give Eden a device id so Send keeps working.
+      setDeviceId(prev => prev ?? generateDeviceId());
+    }
   }
 
-  async function checkModeration(id: string) {
+  async function checkModeration(id: string, authToken: string) {
     try {
-      const res = await apiRequest('GET', `/api/eden/moderation/${id}`);
+      const res = await apiRequest('GET', `/api/eden/moderation/${id}`, undefined, { Authorization: `Bearer ${authToken}` });
       const data = await res.json();
+      if (!userIdRef.current) return;
       setModeration(data);
       await AsyncStorage.setItem(STORAGE_KEYS.moderation, JSON.stringify(data));
     } catch {}
@@ -237,18 +310,16 @@ export function EdenProvider({ children }: { children: React.ReactNode }) {
     errorCooldown.current = true;
     setTimeout(() => { errorCooldown.current = false; }, 8000);
 
-    const helpMsg: EdenMessage = {
-      id: genId(),
-      role: 'eden',
-      content: "Can I help?",
-      timestamp: Date.now(),
-    };
-    setMessages(prev => [...prev, helpMsg]);
+    setMessages(prev => [...prev, systemMessage('Can I help?')]);
     setIsOpen(true);
   }, [edenMode, isHidden]);
 
   const sendMessage = useCallback(async (text: string) => {
-    if (!deviceId || !text.trim() || isThinking) return;
+    if (!text.trim() || isThinking) return;
+    if (!deviceId) {
+      setMessages(prev => [...prev, systemMessage("I'm still getting ready. Give me a moment and send that again.", true)]);
+      return;
+    }
 
     if (isAtDailyLimit) return;
 
@@ -260,13 +331,16 @@ export function EdenProvider({ children }: { children: React.ReactNode }) {
     };
 
     const updatedMessages = [...messages, userMsg];
-    setMessages(updatedMessages);
+    setMessages(prev => [...prev, userMsg]);
     setIsThinking(true);
+    // A reply that lands after this account signed out must be dropped.
+    const sender = userIdRef.current;
+    const isCurrent = () => userIdRef.current === sender;
 
     try {
       const apiHistory = updatedMessages
+        .filter(m => !m.isError)
         .slice(-20)
-        .filter(m => m.role === 'user' || m.role === 'eden')
         .map(m => ({ role: m.role === 'eden' ? 'assistant' : 'user', content: m.content }));
 
       const authHeaders: Record<string, string> = user?.token
@@ -279,48 +353,36 @@ export function EdenProvider({ children }: { children: React.ReactNode }) {
       }, authHeaders);
       const data = await res.json();
 
-      const reply: string = data.reply || "I'm having a moment. Try again?";
+      if (!isCurrent()) return;
 
-      const edenMsg: EdenMessage = {
-        id: genId(),
-        role: 'eden',
-        content: reply,
-        timestamp: Date.now(),
-      };
-
-      const finalMessages = [...updatedMessages, edenMsg];
-      setMessages(finalMessages);
-
-      if (!coreUnlocked && !user?._p) {
-        await incrementDailyCount();
+      if (data.banned) {
+        setModeration({
+          banned: true,
+          permanent: !!data.permanent,
+          banUntil: data.banUntil ?? null,
+          remainingMs: data.remainingMs ?? 0,
+          warningCount: 0,
+          banCount: 0,
+        });
+        return;
       }
-      if (coreUnlocked || user?._p) {
-        await saveChatHistory(finalMessages);
-      }
-    } catch {
-      const errorMsg: EdenMessage = {
-        id: genId(),
-        role: 'eden',
-        content: "I had a little hiccup connecting. Try again in a moment.",
-        timestamp: Date.now(),
-      };
-      setMessages(prev => [...prev, errorMsg]);
+      if (typeof data.reply !== 'string' || !data.reply) throw new ApiError(502, "I'm having a moment. Try again?");
+
+      setMessages(prev => [...prev, systemMessage(data.reply)]);
+      if (!isPrivileged) await incrementDailyCount();
+    } catch (e) {
+      if (isCurrent()) setMessages(prev => [...prev, systemMessage(chatErrorMessage(e), true)]);
     } finally {
-      setIsThinking(false);
+      if (isCurrent()) setIsThinking(false);
     }
-  }, [deviceId, messages, isThinking, user, isAtDailyLimit, coreUnlocked]);
+  }, [deviceId, messages, isThinking, user, isAtDailyLimit, isPrivileged]);
 
   const openEden = useCallback(() => setIsOpen(true), []);
   const closeEden = useCallback(() => setIsOpen(false), []);
   const toggleEden = useCallback(() => setIsOpen(prev => !prev), []);
   const clearChat = useCallback(() => {
-    const welcome: EdenMessage = {
-      id: genId(),
-      role: 'eden',
-      content: "A fresh start — always welcome in my garden. What can I help you with?",
-      timestamp: Date.now(),
-    };
-    setMessages([welcome]);
+    setMessages([systemMessage("A fresh start — always welcome in my garden. What can I help you with?")]);
+    if (userIdRef.current) AsyncStorage.removeItem(historyKey(userIdRef.current)).catch(() => {});
   }, []);
 
   return (

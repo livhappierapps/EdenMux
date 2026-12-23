@@ -41,7 +41,7 @@ function TerminalOutputLine({
   line: TerminalLine; cwd: string; colors: LineColors;
 }) {
   const color = getLineColor(line.type, colors);
-  const displayCwd = cwd.replace(/.*\/Documents\//, '~/').replace(/\/$/, '') || '~';
+  const displayCwd = (line.cwd ?? cwd).replace(/.*\/Documents\//, '~/').replace(/\/$/, '') || '~';
 
   if (line.type === 'input') {
     return (
@@ -77,6 +77,7 @@ const MemoizedLine = memo(
     prev.cwd === next.cwd &&
     prev.colors === next.colors
 );
+MemoizedLine.displayName = 'MemoizedLine';
 
 export default function TerminalOutput({ lines, cwd }: { lines: TerminalLine[]; cwd: string }) {
   const tc = useTerminalColors();

@@ -1,17 +1,23 @@
 /**
+ * INTERNAL-ONLY TOOLING. Never deploy, never mount on the public server,
+ * never link or share. Liv's decision (Dec 23, 2026): the APK is not a
+ * distribution channel; any APK lives only on Liv's personal phone for her
+ * own testing. This module was removed from server/ (it used to be
+ * server/apkDownload.ts, registered in server/routes.ts).
+ *
  * APK download proxy + EAS build status — the single module behind
  *   GET /api/dl/apk        (302 redirect to the newest preview APK)
  *   GET /api/dl/apk/info   (is an APK available? which build?)
  *   GET /api/admin/builds  (admin-only EAS build overview)
  *
  * Hardening (do not weaken):
- *   - /api/dl/apk needs either ADMIN_SECRET (constant-time compare, `?secret=`
- *     or `x-admin-secret` header) or a valid app JWT.
+ *   - /api/dl/apk needs either ADMIN_SECRET (constant-time compare,
+ *     `x-admin-secret` header only) or a valid app JWT.
  *   - Dedicated per-IP rate limit on every route here (secret brute-force).
  *   - The redirect target must be an https://expo.dev (or *.expo.dev) .apk URL;
  *     anything else is refused, never redirected to.
- *   - Redirects are `no-store` + `Referrer-Policy: no-referrer` so a `?secret=`
- *     URL is not cached or leaked to expo.dev in a Referer header.
+ *   - Redirects are `no-store` + `Referrer-Policy: no-referrer`, so the
+ *     request is not cached or leaked to expo.dev in a Referer header.
  *   - EXPO_TOKEN / ADMIN_SECRET values are never logged or returned.
  *
  * Config (env): EXPO_TOKEN (required), EAS_PROJECT_ID (defaults to
@@ -21,8 +27,8 @@
 import type { Express, Request, Response } from "express";
 import fs from "node:fs";
 import path from "node:path";
-import { requireAuth } from "./auth";
-import { adminRateLimit, hasAdminSecret } from "./adminAuth";
+import { requireAuth } from "../../../server/auth";
+import { adminRateLimit, hasAdminSecret } from "../../../server/adminAuth";
 
 const EAS_GRAPHQL_URL = "https://api.expo.dev/graphql";
 const BUILDS_CACHE_TTL_MS = 5 * 60 * 1000;

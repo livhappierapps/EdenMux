@@ -63,5 +63,5 @@ console.log(`
 Next steps:
   1. Commit: git add app.json && git commit -m "chore: bump version to ${nextVersion}"
   2. Tag:    git tag v${nextVersion}
-  3. Build:  eas build --profile production --platform all
+  3. Build:  eas build --profile production --platform ios
 `);

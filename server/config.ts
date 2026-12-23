@@ -115,7 +115,7 @@ export async function handleGetConfig(_req: Request, res: Response) {
 
 export async function handleSetConfig(req: Request, res: Response) {
   const body = req.body as Partial<AppConfig>;
-  if (!body || typeof body !== "object") {
+  if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length === 0) {
     return res.status(400).json({ error: "Invalid config body" });
   }
   if (body.features?.shellMode === true) {
@@ -133,7 +133,9 @@ export async function handleSetConfig(req: Request, res: Response) {
     updated.features = features;
 
     await pool.query(
-      "UPDATE app_config SET config = $1::jsonb, updated_at = NOW() WHERE id = 1",
+      // Upsert: an UPDATE alone reports success when the row is missing.
+      `INSERT INTO app_config (id, config, updated_at) VALUES (1, $1::jsonb, NOW())
+       ON CONFLICT (id) DO UPDATE SET config = EXCLUDED.config, updated_at = NOW()`,
       [JSON.stringify(updated)]
     );
 
@@ -148,6 +150,7 @@ export async function handleSetConfig(req: Request, res: Response) {
 function deepMerge(base: Record<string, unknown>, override: Record<string, unknown>): Record<string, unknown> {
   const result: Record<string, unknown> = { ...base };
   for (const key of Object.keys(override)) {
+    if (key === "__proto__") continue;
     const bv = base[key];
     const ov = override[key];
     if (
