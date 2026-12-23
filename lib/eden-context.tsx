@@ -201,7 +201,10 @@ export function EdenProvider({ children }: { children: React.ReactNode }) {
         checkModeration(id),
         loadDailyCount(),
       ]);
-    } catch {}
+    } catch {
+      // Storage failed: still give Eden a device id so Send keeps working.
+      setDeviceId(prev => prev ?? generateDeviceId());
+    }
   }
 
   async function checkModeration(id: string) {
@@ -248,7 +251,16 @@ export function EdenProvider({ children }: { children: React.ReactNode }) {
   }, [edenMode, isHidden]);
 
   const sendMessage = useCallback(async (text: string) => {
-    if (!deviceId || !text.trim() || isThinking) return;
+    if (!text.trim() || isThinking) return;
+    if (!deviceId) {
+      setMessages(prev => [...prev, {
+        id: genId(),
+        role: 'eden',
+        content: "I'm still getting ready. Give me a moment and send that again.",
+        timestamp: Date.now(),
+      }]);
+      return;
+    }
 
     if (isAtDailyLimit) return;
 

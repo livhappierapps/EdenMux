@@ -144,7 +144,10 @@ export default function ThemeShop({ visible, onClose }: Props) {
 
   const handleBuyTheme = async (id: string) => {
     const themeData = THEMES[id];
-    if (!themeData?.rcProductId) return;
+    if (!themeData?.rcProductId) {
+      showStatus('This theme is not for sale right now.');
+      return;
+    }
     const pkg = getPackageForProductId(themeData.rcProductId);
     if (!pkg) { showStatus('Product not available. Try restoring purchases.'); return; }
     setPurchasingId(id);

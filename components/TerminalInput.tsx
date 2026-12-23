@@ -1,5 +1,5 @@
 import React, { useState, useRef, useCallback } from 'react';
-import { View, TextInput, Pressable, StyleSheet, Platform, ActivityIndicator, Text } from 'react-native';
+import { View, TextInput, Pressable, StyleSheet, Platform, ActivityIndicator, Text, Alert } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Haptics from 'expo-haptics';
 import { useTerminalColors } from '@/lib/theme-context';
@@ -13,7 +13,7 @@ const monoFont = Platform.select({
 });
 
 export default function TerminalInput() {
-  const { runCommand, navigateHistory, isProcessing } = useTerminal();
+  const { runCommand, navigateHistory, isProcessing, activeSession } = useTerminal();
   const { openEden } = useEden();
   const tc = useTerminalColors();
   const [input, setInput] = useState('');
@@ -38,14 +38,26 @@ export default function TerminalInput() {
   }, [input, isProcessing, runCommand, openEden]);
 
   const handleHistoryUp = useCallback(() => {
+    if (activeSession.history.length === 0) {
+      Alert.alert('No history yet', 'Commands you run will show up here. Nothing to go back to yet.');
+      return;
+    }
     const prev = navigateHistory('up');
     if (prev) setInput(prev);
-  }, [navigateHistory]);
+  }, [navigateHistory, activeSession.history.length]);
 
   const handleHistoryDown = useCallback(() => {
+    if (activeSession.history.length === 0) {
+      Alert.alert('No history yet', 'Commands you run will show up here. Nothing to go forward to yet.');
+      return;
+    }
+    if (activeSession.historyIndex === -1) {
+      Alert.alert('End of history', 'You are already at the newest command.');
+      return;
+    }
     const next = navigateHistory('down');
     setInput(next);
-  }, [navigateHistory]);
+  }, [navigateHistory, activeSession.history.length, activeSession.historyIndex]);
 
   const handleTab = useCallback(() => {
     setInput(prev => prev + '    ');
