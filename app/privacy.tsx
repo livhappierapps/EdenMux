@@ -24,7 +24,7 @@ export default function PrivacyPolicy() {
         <Text style={s.p}>We collect the minimum information needed to provide the app&apos;s features:</Text>
         <Text style={s.li}>• <Text style={s.bold}>Account information</Text> — Email address, optional username, and a securely hashed password (never stored in plain text). Apple Sign-In provides only an anonymous identifier unless you choose to share your email.</Text>
         <Text style={s.li}>• <Text style={s.bold}>Device identifier</Text> — A randomly generated device ID stored locally and sent with Eden requests to maintain moderation status and, for Core Unlock, conversation memory. It is not linked to your real identity.</Text>
-        <Text style={s.li}>• <Text style={s.bold}>Terminal session data</Text> — iOS terminal activity stays in the app. Android and web shell input and output are sent to our server for real-time execution; we do not automatically send that activity to Eden or third-party AI services.</Text>
+        <Text style={s.li}>• <Text style={s.bold}>Terminal session data</Text> — iOS terminal activity stays in the app. We do not automatically send that activity to Eden or third-party AI services.</Text>
         <Text style={s.li}>• <Text style={s.bold}>Messages to Eden</Text> — Sent to our server and forwarded to xAI Grok to generate a response. Core Unlock conversation history is stored on our server for Eden memory; free-tier messages are not stored on our server after the response.</Text>
         <Text style={s.li}>• <Text style={s.bold}>Voice input</Text> — With Core Unlock and microphone permission, recorded audio is sent to our server and forwarded to ElevenLabs Scribe for transcription. We do not retain the audio after transcription.</Text>
 

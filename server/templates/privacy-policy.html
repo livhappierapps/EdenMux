@@ -170,7 +170,7 @@
       <li><strong>Account information</strong> — When you register with email and password, we store your email address, an optional username, and a securely hashed version of your password (we never store your password in plain text). When you sign in with Apple, we receive only the anonymous identifier Apple provides — we do not receive your real email unless you choose to share it.</li>
       <li><strong>Device identifier</strong> — A randomly generated device ID is stored locally on your device. This is used solely to maintain your AI memory, moderation status, and session continuity. It is not linked to your real identity.</li>
       <li><strong>Daily message counter</strong> — Free-tier users have a limit of 15 Eden messages per day. This counter is stored locally on your device and resets at midnight. It is not sent to our servers.</li>
-      <li><strong>Terminal session data</strong> — iOS terminal activity stays in the app. Android and web shell input and output are sent to our server for real-time execution. We do not automatically send terminal activity to Eden or third-party AI services.</li>
+      <li><strong>Terminal session data</strong> — iOS terminal activity stays in the app. We do not automatically send terminal activity to Eden or third-party AI services.</li>
       <li><strong>Messages to Eden</strong> — When you send a message to Eden (our AI assistant), that message is sent to our server and forwarded to xAI's Grok API to generate a response. If you have an active Core Unlock, your conversation history is stored on our servers to provide Eden with memory of past interactions. Free-tier messages are not stored after the response is delivered.</li>
       <li><strong>Voice input</strong> — If you use the microphone feature (Core Unlock only), your spoken audio is sent to our server and forwarded to ElevenLabs Scribe for transcription. Audio is not stored after transcription. Microphone access requires your explicit permission.</li>
       <li><strong>Purchase information</strong> — In-app purchases are processed through Apple's App Store and RevenueCat. We do not receive or store your payment card details. RevenueCat provides us with purchase status (what you have unlocked) to enable paid features.</li>
@@ -213,7 +213,7 @@
 
     <h2>7. Data Storage and Security</h2>
     <p>Account passwords are stored on our server as bcrypt hashes. Mobile authentication tokens use OS secure storage when available, with app-storage fallback; the web app uses app storage. We use reasonable measures to protect data, but no method of transmission over the internet is 100% secure.</p>
-    <p>Theme and app preferences are stored locally. On Android and web, shell input and output pass through our server for real-time execution.</p>
+    <p>Theme and app preferences are stored locally.</p>
 
     <h2>8. Data Retention</h2>
     <p>Your account and associated data are retained for as long as your account is active. Eden conversation memory (Core Unlock) is retained to provide continuity across sessions. You may request deletion of your account and all associated data at any time by contacting us at the email below. Upon request, we will delete your account credentials, conversation memory, and device moderation record within 30 days.</p>
