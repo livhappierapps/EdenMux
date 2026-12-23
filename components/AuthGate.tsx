@@ -8,7 +8,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { useAuth } from '@/lib/auth-context';
 import { useEden } from '@/lib/eden-context';
-import { getApiUrl } from '@/lib/query-client';
+import { getApiUrl, fetchWithTimeout } from '@/lib/query-client';
 import { useTheme, useTerminalColors } from '@/lib/theme-context';
 
 const monoFont = Platform.select({
@@ -124,28 +124,45 @@ function EmailAuthForm() {
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [forgotSent, setForgotSent] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const switchMode = (next: 'login' | 'register' | 'forgot') => {
     clearAuthError();
     setEmail(''); setPassword(''); setUsername(''); setConfirmPw(''); setAccessCode(''); setShowCode(false);
     setForgotSent(false);
+    setFormError(null);
     setMode(next);
   };
 
   const handleForgotSubmit = async () => {
-    if (loading || !email.trim()) return;
+    if (loading) return;
+    setFormError(null);
+    if (!email.trim()) {
+      setFormError('Enter your email address to get a reset link.');
+      return;
+    }
     setLoading(true);
     try {
       const base = getApiUrl();
       const url = new URL('/api/auth/forgot-password', base).toString();
-      await fetch(url, {
+      const res = await fetchWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'expo-platform': Platform.OS },
         body: JSON.stringify({ email: email.trim() }),
       });
+      if (res.status === 429) {
+        setFormError('Too many reset requests. Please wait a bit and try again.');
+        return;
+      }
+      if (!res.ok && res.status !== 404) {
+        setFormError('Could not send the reset link right now. Please try again later.');
+        return;
+      }
       setForgotSent(true);
-    } catch {
-      setForgotSent(true);
+    } catch (e: any) {
+      setFormError(e?.name === 'TimeoutError'
+        ? 'The server took too long to respond. Please try again.'
+        : 'Network error. Please check your connection and try again.');
     } finally {
       setLoading(false);
     }
@@ -153,8 +170,27 @@ function EmailAuthForm() {
 
   const handleSubmit = async () => {
     if (loading) return;
-    if (!email.trim() || !password.trim()) return;
-    if (mode === 'register' && password !== confirmPw) return;
+    setFormError(null);
+    if (!email.trim() && !password.trim()) {
+      setFormError('Enter your email and password.');
+      return;
+    }
+    if (!email.trim()) {
+      setFormError('Enter your email.');
+      return;
+    }
+    if (!password.trim()) {
+      setFormError('Enter your password.');
+      return;
+    }
+    if (mode === 'register' && !confirmPw) {
+      setFormError('Confirm your password.');
+      return;
+    }
+    if (mode === 'register' && password !== confirmPw) {
+      setFormError("Passwords don't match.");
+      return;
+    }
     setLoading(true);
     try {
       if (mode === 'login') {
@@ -269,8 +305,8 @@ function EmailAuthForm() {
           </>
         )}
 
-        {authError && (
-          <Text style={[emailStyles.inlineError, { fontFamily: monoFont, color: tc.error }]}>{authError}</Text>
+        {(authError || formError) && (
+          <Text style={[emailStyles.inlineError, { fontFamily: monoFont, color: tc.error }]}>{authError || formError}</Text>
         )}
 
         {mode === 'forgot' && forgotSent ? (
@@ -284,12 +320,11 @@ function EmailAuthForm() {
         ) : (
           <Pressable
             onPress={mode === 'forgot' ? handleForgotSubmit : handleSubmit}
-            disabled={loading || (mode === 'forgot' && !email.trim())}
+            disabled={loading}
             style={({ pressed }) => [
               emailStyles.submitButton,
               { backgroundColor: tc.rose },
               pressed && { opacity: 0.8 },
-              (mode === 'forgot' && !email.trim()) && { opacity: 0.45 },
             ]}
           >
             {loading

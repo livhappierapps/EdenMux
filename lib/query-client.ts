@@ -23,6 +23,32 @@ export function getApiUrl(): string {
   return new URL(`https://${host}`).href;
 }
 
+/**
+ * fetch with a timeout, so a button waiting on the server can't spin forever.
+ * Rejects with an Error named 'TimeoutError' when the time runs out.
+ */
+export async function fetchWithTimeout(
+  input: string,
+  init: RequestInit = {},
+  timeoutMs = 30000,
+): Promise<Response> {
+  const controller = new AbortController();
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal } as any);
+  } catch (e) {
+    if (timedOut) {
+      const err = new Error('Request timed out');
+      err.name = 'TimeoutError';
+      throw err;
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
     const text = (await res.text()) || res.statusText;
@@ -44,12 +70,12 @@ export async function apiRequest(
     Object.assign(headers, extraHeaders);
   }
 
-  const res = await fetch(url.toString(), {
+  const res = await fetchWithTimeout(url.toString(), {
     method,
     headers,
     body: data ? JSON.stringify(data) : undefined,
     credentials: "include",
-  });
+  }, 60000);
 
   await throwIfResNotOk(res);
   return res;

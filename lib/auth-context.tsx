@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
-import { getApiUrl } from '@/lib/query-client';
+import { getApiUrl, fetchWithTimeout } from '@/lib/query-client';
 
 async function rcLogIn(userId: string): Promise<void> {
   if (Platform.OS === 'web') return;
@@ -248,7 +248,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const base = getApiUrl();
       const url = new URL('/api/auth/login', base).toString();
-      const res = await fetch(url, {
+      const res = await fetchWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'expo-platform': Platform.OS },
         body: JSON.stringify({ email, password }),
@@ -262,8 +262,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await storeUser(authUser);
       setUser(authUser);
       await rcLogIn(authUser.userId);
-    } catch {
-      setAuthError('Network error. Please check your connection and try again.');
+    } catch (e: any) {
+      setAuthError(e?.name === 'TimeoutError'
+        ? 'The server took too long to respond. Please try again.'
+        : 'Network error. Please check your connection and try again.');
     }
   }, []);
 
@@ -274,7 +276,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const url = new URL('/api/auth/register', base).toString();
       const body: any = { email, password, username };
       if (k) body.k = k;
-      const res = await fetch(url, {
+      const res = await fetchWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'expo-platform': Platform.OS },
         body: JSON.stringify(body),
@@ -288,8 +290,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       await storeUser(authUser);
       setUser(authUser);
       await rcLogIn(authUser.userId);
-    } catch {
-      setAuthError('Network error. Please check your connection and try again.');
+    } catch (e: any) {
+      setAuthError(e?.name === 'TimeoutError'
+        ? 'The server took too long to respond. Please try again.'
+        : 'Network error. Please check your connection and try again.');
     }
   }, []);
 
@@ -299,7 +303,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const id = (user.email || user.userId).toLowerCase().trim();
       const base = getApiUrl();
       const url = new URL('/api/sys/key', base).toString();
-      const res = await fetch(url, {
+      const res = await fetchWithTimeout(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ k: code, id }),

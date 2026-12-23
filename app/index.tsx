@@ -1,5 +1,5 @@
 import React, { useRef, useEffect, useCallback, useState } from 'react';
-import { View, ScrollView, StyleSheet, Platform, StatusBar, Pressable, Text, Share, AppState } from 'react-native';
+import { View, ScrollView, StyleSheet, Platform, StatusBar, Pressable, Text, Share, AppState, Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
@@ -50,7 +50,13 @@ function TerminalView() {
     const text = lines
       .map(l => l.type === 'input' ? `$ ${l.content}` : l.content)
       .join('\n');
-    try { await Share.share({ message: text, title: 'EdenMux Terminal' }); } catch {}
+    if (!text.trim()) {
+      Alert.alert('Nothing to share', 'This terminal is empty. Run a command first, then share.');
+      return;
+    }
+    try { await Share.share({ message: text, title: 'EdenMux Terminal' }); } catch {
+      Alert.alert('Share failed', 'Could not open the share sheet. Try again.');
+    }
   }, [activeSession.lines]);
   const { signOut } = useAuth();
   const { triggerError } = useEden();
@@ -103,7 +109,9 @@ function TerminalView() {
   }, [currentlyRunning.isEmbeddedLaunch]);
 
   const handleApplyUpdate = useCallback(async () => {
-    try { await Updates.reloadAsync(); } catch {}
+    try { await Updates.reloadAsync(); } catch {
+      Alert.alert('Restart failed', 'Could not restart to apply the update. Close EdenMux completely and open it again.');
+    }
   }, []);
 
   useEffect(() => {
@@ -136,6 +144,24 @@ function TerminalView() {
     scrollRef.current?.scrollToEnd({ animated: true });
   }, []);
 
+  const handleClearTerminal = useCallback(() => {
+    if (activeSession.lines.length === 0) {
+      Alert.alert('Already clear', 'There is no terminal output to clear.');
+      return;
+    }
+    clearTerminal();
+  }, [activeSession.lines.length, clearTerminal]);
+
+  const handleShellToggle = useCallback(() => {
+    if (shellMode) {
+      setShellMode(false);
+      return;
+    }
+    // The remote shell endpoint refuses every connection until it runs in an
+    // isolated service, so say so instead of switching to "Connecting..." forever.
+    Alert.alert('Remote shell unavailable', 'The remote Linux shell is turned off for now. The local terminal still works.');
+  }, [shellMode, setShellMode]);
+
   const shellDotColor = shellMode
     ? (shellConnected ? tc.success || '#4ade80' : tc.rose)
     : tc.accent;
@@ -160,7 +186,7 @@ function TerminalView() {
           {config.features.shellMode ? (
             <Pressable
               testID="shell-mode-toggle"
-              onPress={() => setShellMode(!shellMode)}
+              onPress={handleShellToggle}
               hitSlop={6}
               style={styles.shellDotWrap}
             >
@@ -206,7 +232,7 @@ function TerminalView() {
           </Pressable>
           <Pressable
             testID="clear-terminal-btn"
-            onPress={clearTerminal}
+            onPress={handleClearTerminal}
             style={({ pressed }) => [styles.headerBtn, pressed && { backgroundColor: tc.bgSecondary }]}
             hitSlop={4}
           >
