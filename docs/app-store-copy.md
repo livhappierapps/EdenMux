@@ -141,7 +141,7 @@ Use `app/screenshot-studio.tsx` to generate App Store-ready compositions on devi
 
 **Shell / Linux feature:**
 - The Linux shell toggle (WebSocket to a real bash session) is hidden by default on iOS via remote config (`features.shellMode = false`). The sandboxed terminal engine (80+ built-in commands, all client-side) is what iOS users experience. No real system execution happens on the device.
-- Commands blocked by Guideline 2.5.2 (node, python, eval, etc.) are intercepted before the engine and replaced with an educational explanation from Eden — she explains why Apple's sandbox prevents these, compliments the user's instincts, and suggests Android/PC for the full experience.
+- Commands blocked by Guideline 2.5.2 (node, python, eval, etc.) are intercepted before the engine and replaced with an educational explanation from Eden — she explains why Apple's sandbox prevents these, and compliments the user's instincts.
 - A first-launch compliance notice appears on iOS explaining the sandboxed nature of the app. It is dismissible and stored in AsyncStorage so it only shows once.
 
 **Eden — AI Assistant:**

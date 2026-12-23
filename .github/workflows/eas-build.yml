@@ -1,6 +1,10 @@
+# INTERNAL-ONLY BUILD. The output APK is for Liv's personal phone and her own
+# testing only: never published, never linked, never offered to users
+# (Liv's decision, Dec 23, 2026). Manual trigger only; this workflow does not
+# upload artifacts, publish, or post a link to the APK.
 # Manual only. Requires the EXPO_TOKEN repository secret (never commit it).
 # Runs the same entrypoint as `npm run build:apk` (scripts/build-apk.sh).
-name: Android APK (EAS)
+name: Android APK (EAS, internal test only)
 
 on:
   workflow_dispatch:

@@ -1,8 +1,7 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, Linking, Platform } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Constants from 'expo-constants';
-import { getApiUrl } from '@/lib/query-client';
 import { useAppConfig } from '@/lib/app-config-context';
 
 const RETRY_INTERVAL_MS = 30_000;
@@ -20,6 +19,7 @@ function getAppStoreUrl(): string {
 export function UpdateRequired() {
   const insets = useSafeAreaInsets();
   const { recheckConfig } = useAppConfig();
+  const [linkError, setLinkError] = useState<string | null>(null);
   const recheckRef = useRef(recheckConfig);
   recheckRef.current = recheckConfig;
 
@@ -30,15 +30,20 @@ export function UpdateRequired() {
     return () => clearInterval(interval);
   }, []);
 
+  // Liv's decision (Dec 23, 2026): the APK is not a distribution channel.
+  // Updates come only from the App Store. On any non-iOS internal test build
+  // the button re-checks the version gate instead of opening an APK link.
   function handleUpdate() {
     if (Platform.OS === 'ios') {
-      Linking.openURL(getAppStoreUrl());
+      Linking.openURL(getAppStoreUrl()).catch(() => {
+        setLinkError('Could not open the App Store. Search for "EdenMux" in the App Store to update.');
+      });
     } else {
-      Linking.openURL(`${getApiUrl()}/api/dl/apk`);
+      void recheckRef.current();
     }
   }
 
-  const buttonLabel = Platform.OS === 'ios' ? 'Update on App Store' : 'Download Update';
+  const buttonLabel = Platform.OS === 'ios' ? 'Update on App Store' : 'Check Again';
 
   return (
     <View style={[styles.container, { paddingTop: insets.top, paddingBottom: insets.bottom }]}>
@@ -49,8 +54,9 @@ export function UpdateRequired() {
           This version of EdenMux is no longer supported.{' '}
           {Platform.OS === 'ios'
             ? 'Update from the App Store to keep using the app.'
-            : 'Download the latest build to keep using the app.'}
+            : 'This internal test build is out of date. Install a newer internal build from the developer.'}
         </Text>
+        {linkError && <Text style={styles.error}>{linkError}</Text>}
         <Text style={styles.hint}>Checking again automatically every 30 seconds…</Text>
         <Pressable
           style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
@@ -92,6 +98,13 @@ const styles = StyleSheet.create({
     color: '#a08090',
     textAlign: 'center',
     lineHeight: 22,
+  },
+  error: {
+    fontFamily: 'JetBrainsMono_400Regular',
+    fontSize: 12,
+    color: '#ff8a9a',
+    textAlign: 'center',
+    lineHeight: 18,
   },
   hint: {
     fontFamily: 'JetBrainsMono_400Regular',

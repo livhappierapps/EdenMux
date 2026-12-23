@@ -9,7 +9,6 @@ import { initAuthDB, initResetTokens, handleRegister, handleLogin, handleVerifyT
 import { initConfigDB, handleGetConfig, handleSetConfig } from "./config";
 import { handleOtaStatus } from "./ota";
 import { attachShellWebSocket } from "./shell";
-import { registerApkDownload } from "./apkDownload";
 import { adminRateLimit, requireAdminSecret, warnIfAdminSecretWeak } from "./adminAuth";
 
 // IP-based rate limiter for unauthenticated auth endpoints.
@@ -72,8 +71,6 @@ export async function registerRoutes(app: Express): Promise<Server> {
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.status(200).send(html);
   });
-
-  registerApkDownload(app);
 
   app.get("/privacy", (_req, res) => {
     const filePath = path.resolve(process.cwd(), "server", "templates", "privacy-policy.html");
