@@ -1,4 +1,4 @@
-import type { Express } from "express";
+import express, { type Express } from "express";
 import { createServer, type Server } from "node:http";
 import path from "node:path";
 import fs from "node:fs";
@@ -33,6 +33,28 @@ const authRateLimit = rateLimit({
   skip: () => process.env.NODE_ENV === "test",
 });
 
+// Looser per-IP limit for calls the app makes on its own at launch.
+const sessionRateLimit = rateLimit({
+  windowMs: parsePosInt(process.env.RATE_LIMIT_WINDOW_MS, 900_000),
+  max: 120,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "Too many requests. Please wait a moment and try again." },
+  skip: () => process.env.NODE_ENV === "test",
+});
+
+// Burst limit per signed-in account on the routes that spend AI or voice credits.
+// Runs after requireAuth, which puts the verified claims in res.locals.auth.
+const aiRateLimit = rateLimit({
+  windowMs: 60_000,
+  max: 30,
+  keyGenerator: (_req, res) => res.locals.auth?.userId || res.locals.auth?.appleId || "unknown",
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: { error: "That's a lot at once. Please wait a minute and try again." },
+  skip: () => process.env.NODE_ENV === "test",
+});
+
 export async function registerRoutes(app: Express): Promise<Server> {
   await initEdenDB();
   await initAuthDB();
@@ -40,28 +62,27 @@ export async function registerRoutes(app: Express): Promise<Server> {
   await initConfigDB();
   warnIfAdminSecretWeak();
 
-  app.post("/api/eden/chat", requireAuth, handleEdenChat);
-  app.get("/api/eden/moderation/:deviceId", handleGetModeration);
+  app.post("/api/eden/chat", requireAuth, aiRateLimit, handleEdenChat);
+  app.get("/api/eden/moderation/:deviceId", requireAuth, handleGetModeration);
   app.post("/api/eden/daily-dump", adminRateLimit, requireAdminSecret, handleDailyDump);
-  app.post("/api/eden/speak", requireAuth, handleEdenSpeak);
-  app.post("/api/eden/transcribe", requireAuth, handleEdenTranscribe);
+  app.post("/api/eden/speak", requireAuth, aiRateLimit, handleEdenSpeak);
+  app.post("/api/eden/transcribe", requireAuth, aiRateLimit, express.json({ limit: "15mb" }), handleEdenTranscribe);
 
   app.get("/api/config", handleGetConfig);
   app.post("/api/admin/config", adminRateLimit, requireAdminSecret, handleSetConfig);
 
-  app.get("/api/ota/status", handleOtaStatus);
+  app.get("/api/ota/status", sessionRateLimit, handleOtaStatus);
 
   // Auth endpoints that accept unauthenticated requests are rate-limited by IP.
-  // /api/auth/verify and /api/auth/reset-password are not rate-limited here
-  // because they require a short-lived token that is itself the rate-limit signal.
   app.post("/api/auth/register", authRateLimit, handleRegister);
   app.post("/api/auth/login", authRateLimit, handleLogin);
   app.post("/api/auth/apple", authRateLimit, handleAppleSignIn);
   app.post("/api/auth/forgot-password", authRateLimit, handleForgotPassword);
-  app.post("/api/auth/verify", handleVerifyToken);
-  app.post("/api/auth/reset-password", handleResetPassword);
-  app.post("/api/sys/key", handleSysKey);
-  app.post("/api/sys/chk", handleSysChk);
+  app.post("/api/auth/verify", sessionRateLimit, handleVerifyToken);
+  app.post("/api/auth/reset-password", authRateLimit, handleResetPassword);
+  // Invite-code access is granted to, and looked up for, the signed-in account only.
+  app.post("/api/sys/key", authRateLimit, requireAuth, handleSysKey);
+  app.post("/api/sys/chk", sessionRateLimit, requireAuth, handleSysChk);
 
   app.get("/auth/reset", (_req, res) => {
     const filePath = path.resolve(process.cwd(), "server", "templates", "reset-password.html");

@@ -15,6 +15,7 @@
     "test:eden-entitlement": "node --import tsx --test server/revenuecat.test.ts",
     "test:apk": "node --import tsx --test tools/internal/apk-download/apkDownload.test.ts",
     "test:shell": "node --import tsx --test server/shell.test.ts",
+    "test:security": "node --import tsx --test server/security.test.ts",
     "start": "npx expo start",
     "check:themes": "tsx scripts/check-theme-assets.ts",
     "lint": "npx expo lint",

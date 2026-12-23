@@ -11,7 +11,7 @@ personal phone for her own testing. It is never published, linked, or offered to
 - `apkDownload.ts`: the hardened APK download proxy, moved unchanged (apart from
   import paths) from `server/apkDownload.ts`. It provides:
   - `GET /api/dl/apk`: 302 to the newest finished `preview` APK on expo.dev.
-    Needs `ADMIN_SECRET` (`?secret=` or `x-admin-secret` header) or a valid app JWT.
+    Needs `ADMIN_SECRET` (`x-admin-secret` header) or a valid app JWT.
   - `GET /api/dl/apk/info`: availability and failure reason.
   - `GET /api/admin/builds`: admin-only EAS build overview.
 - `apkDownload.test.ts`: its unit tests (`pnpm run test:apk`).

@@ -1,6 +1,7 @@
 import express from "express";
 import type { Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
+import { blockArchives, cors, publicHost } from "./httpPolicy";
 import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
@@ -20,64 +21,21 @@ function setupTrustProxy(app: express.Application) {
   app.set("trust proxy", 1);
 }
 
-function setupCors(app: express.Application) {
+function setupBodyParsing(app: express.Application) {
+  const json = express.json();
   app.use((req, res, next) => {
-    const origins = new Set<string>();
-
-    // Dev workspace domain
-    if (process.env.REPLIT_DEV_DOMAIN) {
-      origins.add(`https://${process.env.REPLIT_DEV_DOMAIN}`);
-    }
-
-    // Replit deployment domains (auto-set by Replit in the deployed environment)
-    if (process.env.REPLIT_DOMAINS) {
-      process.env.REPLIT_DOMAINS.split(",").forEach((d: string) => {
-        origins.add(`https://${d.trim()}`);
-      });
-    }
-
-    // Extra allowed origins (comma-separated, no trailing slash).
-    if (process.env.ALLOWED_ORIGINS) {
-      process.env.ALLOWED_ORIGINS.split(",")
-        .map((o: string) => o.trim().replace(/\/$/, ""))
-        .filter(Boolean)
-        .forEach((o: string) => origins.add(o));
-    }
-
-    // APP_PUBLIC_URL env var for self-declared production origin
-    // (set this when deploying externally, e.g. https://edenmux-api.onrender.com)
-    if (process.env.APP_PUBLIC_URL) {
-      origins.add(process.env.APP_PUBLIC_URL.replace(/\/$/, ""));
-    }
-
-    const origin = req.header("origin");
-
-    // Allow localhost origins for Expo web development (any port)
-    const isLocalhost =
-      origin?.startsWith("http://localhost:") ||
-      origin?.startsWith("http://127.0.0.1:");
-
-    if (origin && (origins.has(origin) || isLocalhost)) {
-      res.header("Access-Control-Allow-Origin", origin);
-      res.header(
-        "Access-Control-Allow-Methods",
-        "GET, POST, PUT, DELETE, OPTIONS",
-      );
-      res.header("Access-Control-Allow-Headers", "Content-Type, Authorization, expo-platform, expo-runtime-version, expo-channel-name, expo-protocol-version, expo-sfv-version");
-      res.header("Access-Control-Allow-Credentials", "true");
-    }
-
-    if (req.method === "OPTIONS") {
-      return res.sendStatus(200);
-    }
-
+    // Recordings are larger than the default 100 KB limit. That route parses its
+    // own body (with a bigger limit) after checking the caller is signed in.
+    if (req.path === "/api/eden/transcribe") return next();
+    json(req, res, next);
+  });
+  app.use(express.urlencoded({ extended: false }));
+  app.use((req, _res, next) => {
+    // Express 5 leaves req.body undefined when there is no body. Handlers read
+    // fields straight off it, so give them an empty object to validate.
+    if (req.body === undefined || req.body === null) req.body = {};
     next();
   });
-}
-
-function setupBodyParsing(app: express.Application) {
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: false }));
 }
 
 function setupRequestLogging(app: express.Application) {
@@ -146,10 +104,7 @@ function serveLandingPage({
   landingPageTemplate: string;
   appName: string;
 }) {
-  const forwardedProto = req.header("x-forwarded-proto");
-  const protocol = forwardedProto || req.protocol || "https";
-  const forwardedHost = req.header("x-forwarded-host");
-  const host = forwardedHost || req.get("host");
+  const { protocol, host } = publicHost(req);
   const baseUrl = `${protocol}://${host}`;
   const expsUrl = `${host}`;
 
@@ -183,12 +138,7 @@ function configureExpoAndLanding(app: express.Application) {
     // Serving from disk here intercepts those requests before they reach Metro.
     // Requests using the unstable_path format (/assets/?unstable_path=...) have no matching file
     // and fall through to the Metro proxy below.
-    app.use("/assets", (req, res, next) => {
-      if (req.path.toLowerCase().endsWith(".zip")) {
-        return res.status(404).end();
-      }
-      next();
-    }, express.static(path.resolve(process.cwd(), "assets")));
+    app.use("/assets", blockArchives, express.static(path.resolve(process.cwd(), "assets")));
 
     // In dev mode: proxy all Expo Go / Metro traffic to the Metro bundler on port 8081.
     // Expo Go sends an expo-platform header; bundle & asset requests come through as plain paths.
@@ -274,12 +224,8 @@ function configureExpoAndLanding(app: express.Application) {
       next();
     });
 
-    app.use("/assets", (req, res, next) => {
-      if (req.path.toLowerCase().endsWith(".zip")) {
-        return res.status(404).end();
-      }
-      next();
-    }, express.static(path.resolve(process.cwd(), "assets")));
+    app.use(blockArchives);
+    app.use("/assets", express.static(path.resolve(process.cwd(), "assets")));
     app.use(express.static(path.resolve(process.cwd(), "static-build")));
 
     log("Expo routing: PROD mode — serving from static-build/");
@@ -302,15 +248,17 @@ function setupErrorHandler(app: express.Application) {
       return next(err);
     }
 
-    return res.status(status).json({
-      message: status >= 500 ? "Internal Server Error" : "Invalid request",
-    });
+    // The app reads `error`; `message` stays for anything older.
+    const message = status >= 500
+      ? "Something went wrong. Please try again."
+      : status === 413 ? "That is too large to send." : "Invalid request";
+    return res.status(status).json({ error: message, message });
   });
 }
 
 (async () => {
   setupTrustProxy(app);
-  setupCors(app);
+  app.use(cors);
   setupBodyParsing(app);
 
   setupRequestLogging(app);
@@ -332,4 +280,8 @@ function setupErrorHandler(app: express.Application) {
       log(`express server serving on port ${port}`);
     },
   );
-})();
+})().catch((err: unknown) => {
+  const reason = (err as { code?: string })?.code ?? (err instanceof Error ? err.name : "UnknownError");
+  console.error(`FATAL: server failed to start: ${reason}. Check DATABASE_URL and that the database is reachable.`);
+  process.exit(1);
+});

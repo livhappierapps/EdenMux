@@ -11,13 +11,13 @@
  *   GET /api/admin/builds  (admin-only EAS build overview)
  *
  * Hardening (do not weaken):
- *   - /api/dl/apk needs either ADMIN_SECRET (constant-time compare, `?secret=`
- *     or `x-admin-secret` header) or a valid app JWT.
+ *   - /api/dl/apk needs either ADMIN_SECRET (constant-time compare,
+ *     `x-admin-secret` header only) or a valid app JWT.
  *   - Dedicated per-IP rate limit on every route here (secret brute-force).
  *   - The redirect target must be an https://expo.dev (or *.expo.dev) .apk URL;
  *     anything else is refused, never redirected to.
- *   - Redirects are `no-store` + `Referrer-Policy: no-referrer` so a `?secret=`
- *     URL is not cached or leaked to expo.dev in a Referer header.
+ *   - Redirects are `no-store` + `Referrer-Policy: no-referrer`, so the
+ *     request is not cached or leaked to expo.dev in a Referer header.
  *   - EXPO_TOKEN / ADMIN_SECRET values are never logged or returned.
  *
  * Config (env): EXPO_TOKEN (required), EAS_PROJECT_ID (defaults to

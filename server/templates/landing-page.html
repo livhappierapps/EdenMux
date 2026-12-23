@@ -309,8 +309,8 @@
             </div>
             <div class="terminal-line"><span class="prompt">~ $</span> <span class="cmd">ls ~/storage</span></div>
             <div class="terminal-line"><span class="output">downloads/  shared/  dcim/  music/  pictures/</span></div>
-            <div class="terminal-line"><span class="prompt">~ $</span> <span class="cmd">js Math.PI.toFixed(8)</span></div>
-            <div class="terminal-line"><span class="mint">3.14159265</span></div>
+            <div class="terminal-line"><span class="prompt">~ $</span> <span class="cmd">echo hello world</span></div>
+            <div class="terminal-line"><span class="mint">hello world</span></div>
             <div class="terminal-line"><span class="prompt">~ $</span> <span class="cmd">cowsay hello world</span></div>
             <div class="terminal-line"><span class="peach"> ---------------</span></div>
             <div class="terminal-line"><span class="peach">&lt; hello world &gt;</span></div>
@@ -360,7 +360,6 @@
         const loadingEl = document.getElementById("loading");
         const contentEl = document.getElementById("content");
 
-        const isAndroid = /Android/i.test(ua);
         const isIOS = /iPhone|iPad|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
 
         const deepLink = "exps://EXPS_URL_PLACEHOLDER";
@@ -378,7 +377,8 @@
 
         qrCode.append(document.getElementById("qr-code"));
 
-        if (isAndroid || isIOS) {
+        // iOS only: Expo Go on Android can't run this build, so don't send people there.
+        if (isIOS) {
           loadingEl.style.display = "block";
           contentEl.style.display = "none";
           window.location.href = deepLink;

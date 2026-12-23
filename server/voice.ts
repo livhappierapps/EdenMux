@@ -17,6 +17,9 @@ import { pool } from "./db";
 // STT model: scribe_v1 — used by handleEdenTranscribe below.
 // ─────────────────────────────────────────────────────────────────────────────
 
+// Eden's replies top out around 800 tokens, well under this.
+const MAX_SPEAK_CHARS = 5_000;
+
 const FALLBACK_VOICE_ID = "Kukbe09auJMFYu1Aidx0";
 
 // Simple in-memory cache — refreshes every 5 minutes so voice ID changes
@@ -51,8 +54,8 @@ async function getVoiceId(): Promise<string> {
 // Returns: { text: string } — the transcribed words
 // ─────────────────────────────────────────────────────────────────────────────
 export async function handleEdenTranscribe(req: Request, res: Response) {
-  const { audio } = req.body as { audio?: string };
-  if (!audio) return res.status(400).json({ error: "audio required" });
+  const { audio } = req.body as { audio?: unknown };
+  if (typeof audio !== "string" || !audio) return res.status(400).json({ error: "audio required" });
 
   const apiKey = process.env.ELEVENLABS_API_KEY;
   if (!apiKey) return res.status(503).json({ error: "Voice not configured" });
@@ -68,6 +71,7 @@ export async function handleEdenTranscribe(req: Request, res: Response) {
       "https://api.elevenlabs.io/v1/speech-to-text",
       {
         method: "POST",
+        signal: AbortSignal.timeout(45_000),
         headers: { "xi-api-key": apiKey },
         body: formData,
       }
@@ -100,8 +104,9 @@ export async function handleEdenTranscribe(req: Request, res: Response) {
 //   use_speaker_boost — true = clearer audio at slight quality cost
 // ─────────────────────────────────────────────────────────────────────────────
 export async function handleEdenSpeak(req: Request, res: Response) {
-  const { text } = req.body as { text?: string };
-  if (!text) return res.status(400).json({ error: "text required" });
+  const { text } = req.body as { text?: unknown };
+  if (typeof text !== "string" || !text.trim()) return res.status(400).json({ error: "text required" });
+  if (text.length > MAX_SPEAK_CHARS) return res.status(400).json({ error: "That is too long to read aloud." });
 
   const apiKey = process.env.ELEVENLABS_API_KEY;
   if (!apiKey) return res.status(503).json({ error: "Voice not configured" });
@@ -110,9 +115,10 @@ export async function handleEdenSpeak(req: Request, res: Response) {
 
   try {
     const response = await fetch(
-      `https://api.elevenlabs.io/v1/text-to-speech/${voiceId}`,
+      `https://api.elevenlabs.io/v1/text-to-speech/${encodeURIComponent(voiceId)}`,
       {
         method: "POST",
+        signal: AbortSignal.timeout(45_000),
         headers: {
           "xi-api-key": apiKey,
           "Content-Type": "application/json",

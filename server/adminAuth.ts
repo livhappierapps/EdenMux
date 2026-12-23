@@ -19,12 +19,8 @@ export function hasAdminSecret(req: Request): boolean {
   const expected = process.env.ADMIN_SECRET;
   if (!expected) return false;
   const header = req.headers["x-admin-secret"];
-  const candidate =
-    typeof header === "string"
-      ? header
-      : typeof req.query["secret"] === "string"
-        ? (req.query["secret"] as string)
-        : "";
+  // Header only: a secret in the URL ends up in logs and browser history.
+  const candidate = typeof header === "string" ? header : "";
   return candidate.length > 0 && safeEqual(candidate, expected);
 }
 

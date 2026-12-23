@@ -1,4 +1,14 @@
-export async function sendPasswordResetEmail(to: string, resetUrl: string): Promise<void> {
+export function isEmailConfigured(): boolean {
+  return !!process.env.RESEND_API_KEY && !!process.env.RESEND_FROM_EMAIL;
+}
+
+function formatMinutes(minutes: number): string {
+  if (minutes % 60 !== 0) return `${minutes} minutes`;
+  const hours = minutes / 60;
+  return hours === 1 ? "1 hour" : `${hours} hours`;
+}
+
+export async function sendPasswordResetEmail(to: string, resetUrl: string, ttlMinutes: number): Promise<void> {
   const key = process.env.RESEND_API_KEY;
   if (!key) {
     console.warn("[email] RESEND_API_KEY not set — password reset email was not sent.");
@@ -35,7 +45,7 @@ export async function sendPasswordResetEmail(to: string, resetUrl: string): Prom
 <body>
   <div class="card">
     <h1>EdenMux</h1>
-    <p class="sub">You requested a password reset.<br>This link expires in <strong style="color:#e8d5c4">1 hour</strong> and can only be used once.</p>
+    <p class="sub">You requested a password reset.<br>This link expires in <strong style="color:#e8d5c4">${formatMinutes(ttlMinutes)}</strong> and can only be used once.</p>
     <a href="${resetUrl}" class="btn">Reset My Password</a>
     <p class="note">If you didn't request this, ignore this email — your password won't change.<br>Link: ${resetUrl}</p>
   </div>
@@ -44,6 +54,7 @@ export async function sendPasswordResetEmail(to: string, resetUrl: string): Prom
 
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
+    signal: AbortSignal.timeout(15_000),
     headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       from: fromEnv,
