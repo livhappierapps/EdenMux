@@ -1,14 +1,19 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useRef, useMemo, ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
-import { TerminalSession, TerminalLine, createSession, executeCommand, initHomeDirectory } from './terminal-engine';
+import { TerminalSession, TerminalLine, createSession, executeCommand, initHomeDirectory, rebaseHomePath } from './terminal-engine';
 import { ShellClient } from './shell-client';
 import { stripAnsi, splitLines } from './ansi-strip';
 import { useAuth } from './auth-context';
+import { useAppConfig } from './app-config-context';
 
 const STORAGE_KEY = '@edenmux_sessions';
 const ACTIVE_KEY = '@edenmux_active';
 const SHELL_MODE_KEY = '@edenmux_shell_mode';
+
+// Android refuses to load a saved value over about 2 MB, which would lose every
+// tab at once. Older output is dropped from storage, not from the open screen.
+const MAX_SAVED_LINES = 500;
 
 interface TerminalContextValue {
   sessions: TerminalSession[];
@@ -89,7 +94,11 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const [activeSessionId, setActiveSessionId] = useState(initial.id);
   const [isProcessing, setIsProcessing] = useState(false);
   const [loaded, setLoaded] = useState(false);
-  const [shellMode, setShellModeState] = useState(false);
+  const { config } = useAppConfig();
+  const [shellModeSaved, setShellModeState] = useState(false);
+  // The remote shell refuses every connection while it is switched off, so a
+  // saved "on" must not send the app connecting to it at each launch.
+  const shellMode = shellModeSaved && config.features.shellMode;
   const [shellConnected, setShellConnected] = useState(false);
 
   const shellClientRef = useRef<ShellClient | null>(null);
@@ -110,6 +119,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
             const defaults = createSession();
             const migrated = parsed.map(s => ({
               ...s,
+              cwd: rebaseHomePath(s.cwd),
               aliases: s.aliases || defaults.aliases,
               installedPackages: s.installedPackages || defaults.installedPackages,
             }));
@@ -123,8 +133,6 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         }
         if (shellStored !== null) {
           setShellModeState(shellStored === 'true');
-        } else if (Platform.OS === 'android') {
-          setShellModeState(true);
         }
       } catch {}
       setLoaded(true);
@@ -134,7 +142,8 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!loaded) return;
     const timeout = setTimeout(() => {
-      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(sessions)).catch(() => {});
+      const saved = sessions.map(s => ({ ...s, lines: s.lines.slice(-MAX_SAVED_LINES), history: s.history.slice(-MAX_SAVED_LINES) }));
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(saved)).catch(() => {});
       AsyncStorage.setItem(ACTIVE_KEY, activeSessionId).catch(() => {});
     }, 500);
     return () => clearTimeout(timeout);
@@ -210,6 +219,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         },
         onExit: () => {
           setShellConnected(false);
+          setIsProcessing(false);
           setSessions(prev => prev.map(s => {
             if (s.id !== activeSessionIdRef.current) return s;
             return { ...s, lines: [...s.lines, makeLine('Shell session ended.', 'system')] };
@@ -217,6 +227,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         },
         onDisconnect: () => {
           setShellConnected(false);
+          setIsProcessing(false);
         },
       });
 
@@ -227,6 +238,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         shellClientRef.current.dispose();
         shellClientRef.current = null;
         setShellConnected(false);
+        setIsProcessing(false);
       }
     }
 
@@ -284,6 +296,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
         type: 'input',
         content: trimmed,
         timestamp: Date.now(),
+        cwd: s.cwd,
       };
       return {
         ...s,

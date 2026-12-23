@@ -23,9 +23,28 @@ export function getApiUrl(): string {
   return new URL(`https://${host}`).href;
 }
 
+/** The server answered with an error. `message` is its reason, when it gave one. */
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
+/** Why a request failed, in words that can be shown to the user. */
+export function requestErrorMessage(e: unknown): string {
+  if (e instanceof ApiError) return e.message;
+  const { name = '', message = '' } = (e ?? {}) as { name?: string; message?: string };
+  if (name === 'TimeoutError' || /abort|cancel/i.test(name + message)) {
+    return 'The server took too long to respond. Please try again.';
+  }
+  return 'Network error. Please check your connection and try again.';
+}
+
 /**
  * fetch with a timeout, so a button waiting on the server can't spin forever.
- * Rejects with an Error named 'TimeoutError' when the time runs out.
+ * Rejects with an Error named 'TimeoutError' when the time runs out. The timer
+ * keeps running while the body is read, so a stalled download is aborted too.
  */
 export async function fetchWithTimeout(
   input: string,
@@ -43,16 +62,17 @@ export async function fetchWithTimeout(
       err.name = 'TimeoutError';
       throw err;
     }
-    throw e;
-  } finally {
     clearTimeout(timer);
+    throw e;
   }
 }
 
 async function throwIfResNotOk(res: Response) {
   if (!res.ok) {
-    const text = (await res.text()) || res.statusText;
-    throw new Error(`${res.status}: ${text}`);
+    const text = await res.text().catch(() => '');
+    let reason = '';
+    try { reason = JSON.parse(text).error ?? ''; } catch {}
+    throw new ApiError(res.status, reason || `The server had a problem (${res.status}). Please try again.`);
   }
 }
 

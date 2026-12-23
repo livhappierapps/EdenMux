@@ -31,7 +31,7 @@ This scan assumes:
 
 - Production entry points: `server/index.ts`, `server/routes.ts`, `server/shell.ts`
 - Highest-risk code areas: `server/auth.ts`, `server/eden.ts`, `server/voice.ts`, `server/config.ts`, public download/archive paths
-- Public surfaces: `/api/auth/*`, `/api/eden/*`, `/api/config`, `/api/sys/*`, `/ws/shell`, `/api/dl/mdb`, `/assets/*`
+- Public surfaces: `/api/auth/*`, `/api/eden/*`, `/api/config`, `/api/sys/*`, `/ws/shell`, `/assets/*`
 - Admin surface: `/api/admin/config`
 - Dev-only areas usually to ignore in production: Metro proxy branch in `server/index.ts`, Expo local bundler behavior, development scripts in `package.json`
 

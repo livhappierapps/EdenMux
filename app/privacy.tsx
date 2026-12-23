@@ -1,6 +1,7 @@
-import { ScrollView, View, Text, StyleSheet, Linking, Alert } from 'react-native';
+import { ScrollView, View, Text, StyleSheet, Linking, Alert, Pressable } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { Stack } from 'expo-router';
+import { Stack, router } from 'expo-router';
 
 function openLink(url: string) {
   Linking.openURL(url).catch(() => {
@@ -9,10 +10,18 @@ function openLink(url: string) {
 }
 
 export default function PrivacyPolicy() {
+  const insets = useSafeAreaInsets();
   return (
     <>
       <Stack.Screen options={{ title: 'Privacy Policy', headerShown: false }} />
-      <ScrollView style={s.page} contentContainerStyle={s.container}>
+      <ScrollView style={s.page} contentContainerStyle={[s.container, { paddingTop: insets.top + 16, paddingBottom: insets.bottom + 40 }]}>
+        <Pressable
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))}
+          hitSlop={12}
+          accessibilityRole="button"
+        >
+          <Text style={s.link}>‹ Back</Text>
+        </Pressable>
         <View style={s.hero}>
           <Text style={s.logo}>Eden<Text style={s.accent}>Mux</Text></Text>
           <Text style={s.tag}>PRIVACY POLICY</Text>

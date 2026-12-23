@@ -1,26 +1,29 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { Platform } from 'react-native';
-import { getApiUrl, fetchWithTimeout } from '@/lib/query-client';
+import { Alert, Platform } from 'react-native';
+import { getApiUrl, fetchWithTimeout, queryClient, requestErrorMessage } from '@/lib/query-client';
 
-async function rcLogIn(userId: string): Promise<void> {
-  if (Platform.OS === 'web') return;
-  try {
-    const Purchases = (await import('react-native-purchases')).default;
-    await Purchases.logIn(userId);
-  } catch {
-    console.warn('[RevenueCat] logIn failed.');
-  }
-}
+// RevenueCat calls run one after another, off to the side: a slow store must not
+// hold up launch or sign-in, and a log out must not overtake a log in.
+let rcQueue: Promise<void> = Promise.resolve();
 
-async function rcLogOut(): Promise<void> {
+function syncRevenueCat(userId: string | null): void {
   if (Platform.OS === 'web') return;
-  try {
-    const Purchases = (await import('react-native-purchases')).default;
-    await Purchases.logOut();
-  } catch {
-    console.warn('[RevenueCat] logOut failed.');
-  }
+  rcQueue = rcQueue.then(async () => {
+    try {
+      const Purchases = (await import('react-native-purchases')).default;
+      if (userId) {
+        if ((await Purchases.getAppUserID()) === userId) return;
+        await Purchases.logIn(userId);
+      } else {
+        await Purchases.logOut();
+      }
+    } catch {
+      console.warn(`[RevenueCat] ${userId ? 'logIn' : 'logOut'} failed.`);
+    }
+    // Purchases belong to an account. Drop what was loaded for the last one.
+    await queryClient.resetQueries({ queryKey: ['revenuecat', 'customer-info'] }).catch(() => {});
+  });
 }
 
 const AUTH_KEY = 'edenmux_user_v2';
@@ -41,7 +44,8 @@ interface AuthContextValue {
   signInWithApple: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (email: string, password: string, username?: string, k?: string) => Promise<void>;
-  redeemCode: (code: string) => Promise<boolean>;
+  /** Resolves to null when the code was applied, otherwise to the reason it wasn't. */
+  redeemCode: (code: string) => Promise<string | null>;
   signOut: () => Promise<void>;
   isAppleSignInAvailable: boolean;
   authError: string | null;
@@ -50,6 +54,26 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+async function postJson(
+  route: string,
+  body: unknown,
+  token?: string,
+  timeoutMs?: number,
+): Promise<{ ok: boolean; status: number; data: any }> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'expo-platform': Platform.OS };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetchWithTimeout(new URL(route, getApiUrl()).toString(), {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(body),
+  }, timeoutMs);
+  // A proxy or a crashed server can answer with HTML. That is not a network error.
+  let data: any = null;
+  try { data = JSON.parse(await res.text()); } catch (e) { if (!(e instanceof SyntaxError)) throw e; }
+  return { ok: res.ok && !!data, status: res.status, data: data ?? {} };
+}
+
+/** Keeps the session for next launch. Failing to save must not undo a sign-in. */
 async function storeUser(user: AuthUser): Promise<void> {
   const data = JSON.stringify(user);
   if (Platform.OS !== 'web') {
@@ -59,7 +83,11 @@ async function storeUser(user: AuthUser): Promise<void> {
       return;
     } catch {}
   }
-  await AsyncStorage.setItem(AUTH_KEY, data);
+  try {
+    await AsyncStorage.setItem(AUTH_KEY, data);
+  } catch {
+    console.warn('[auth] Could not save the session on this device.');
+  }
 }
 
 async function getStoredUser(): Promise<AuthUser | null> {
@@ -91,35 +119,69 @@ async function clearStoredUser(): Promise<void> {
   } catch {}
 }
 
-async function verifyEmailToken(token: string): Promise<AuthUser | null> {
+const LAUNCH_TIMEOUT_MS = 8000;
+
+/**
+ * The refreshed user, 'invalid' if the server says the session is over, or
+ * 'unknown' if it couldn't be asked. Only 'invalid' may sign someone out.
+ */
+async function verifyEmailToken(token: string): Promise<AuthUser | 'invalid' | 'unknown'> {
   try {
-    const base = getApiUrl();
-    const url = new URL('/api/auth/verify', base).toString();
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-    });
-    const data = await res.json();
-    if (data.valid && data.user) {
+    const { ok, data } = await postJson('/api/auth/verify', { token }, undefined, LAUNCH_TIMEOUT_MS);
+    if (ok && data.valid && data.user) {
       return { ...data.user, authType: 'email', token, _p: !!data.user._p };
     }
+    if (ok && data.valid === false) return 'invalid';
+  } catch {}
+  return 'unknown';
+}
+
+// The server takes the account from the token. Servers from before that change
+// still need it in the body; it can go once none are running.
+const legacyId = (id: string) => id.toLowerCase().trim();
+
+/** Whether the account has invite-code access, or null if it couldn't be checked. */
+async function fetchExt(token: string, id: string): Promise<boolean | null | 'invalid'> {
+  try {
+    const { ok, status, data } = await postJson('/api/sys/chk', { id: legacyId(id) }, token, LAUNCH_TIMEOUT_MS);
+    if (status === 401) return 'invalid';
+    if (ok) return !!data.p;
   } catch {}
   return null;
 }
 
-async function fetchExt(id: string): Promise<boolean> {
-  try {
-    const base = getApiUrl();
-    const url = new URL('/api/sys/chk', base).toString();
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id }),
-    });
-    const data = await res.json();
-    return !!data.p;
-  } catch { return false; }
+type Restored = { user: AuthUser } | { error: string } | null;
+
+const SESSION_ENDED = 'Your session has ended. Please sign in again.';
+
+async function restoreSession(): Promise<Restored> {
+  const stored = await getStoredUser();
+  if (!stored) return null;
+  // Every server call needs a token. Older builds could save an Apple sign-in
+  // without one, which left the app open but Eden refusing every message.
+  if (!stored.token) return { error: SESSION_ENDED };
+
+  if (stored.authType === 'email') {
+    const verified = await verifyEmailToken(stored.token);
+    if (verified === 'invalid') return { error: SESSION_ENDED };
+    return { user: verified === 'unknown' ? stored : verified };
+  }
+
+  if (Platform.OS === 'ios') {
+    try {
+      const AppleAuth = await import('expo-apple-authentication');
+      const state = await AppleAuth.getCredentialStateAsync(stored.userId);
+      const { REVOKED, NOT_FOUND } = AppleAuth.AppleAuthenticationCredentialState;
+      if (state === REVOKED || state === NOT_FOUND) {
+        return { error: 'Session revoked. Please sign in again.' };
+      }
+    } catch {
+      // Couldn't ask Apple (offline). Keep the session.
+    }
+  }
+  const access = await fetchExt(stored.token, stored.userId);
+  if (access === 'invalid') return { error: SESSION_ENDED };
+  return { user: access === null ? stored : { ...stored, _p: access } };
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {
@@ -128,201 +190,135 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [isAppleSignInAvailable, setIsAppleSignInAvailable] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
 
+  const startSession = useCallback(async (next: AuthUser) => {
+    await storeUser(next);
+    setUser(next);
+    syncRevenueCat(next.userId);
+  }, []);
+
   useEffect(() => {
     (async () => {
       try {
         if (Platform.OS === 'ios') {
           const AppleAuth = await import('expo-apple-authentication');
-          const available = await AppleAuth.isAvailableAsync();
-          setIsAppleSignInAvailable(available);
-
-          const storedUser = await getStoredUser();
-          if (storedUser) {
-            if (storedUser.authType === 'apple') {
-              try {
-                const credentialState = await AppleAuth.getCredentialStateAsync(storedUser.userId);
-                if (credentialState === AppleAuth.AppleAuthenticationCredentialState.AUTHORIZED) {
-                  const _p = await fetchExt(storedUser.userId);
-                  const updated = { ...storedUser, _p };
-                  await storeUser(updated);
-                  setUser(updated);
-                  await rcLogIn(updated.userId);
-                } else {
-                  await clearStoredUser();
-                  setAuthError('Session revoked. Please sign in again.');
-                }
-              } catch {
-                setUser(storedUser);
-                await rcLogIn(storedUser.userId);
-              }
-            } else if (storedUser.authType === 'email' && storedUser.token) {
-              const verified = await verifyEmailToken(storedUser.token);
-              if (verified) {
-                setUser(verified);
-                await rcLogIn(verified.userId);
-              } else await clearStoredUser();
-            } else {
-              await clearStoredUser();
-            }
-          }
-        } else {
-          setIsAppleSignInAvailable(false);
-          const storedUser = await getStoredUser();
-          if (storedUser) {
-            if (storedUser.authType === 'email' && storedUser.token) {
-              const verified = await verifyEmailToken(storedUser.token);
-              if (verified) {
-                await storeUser(verified);
-                setUser(verified);
-                await rcLogIn(verified.userId);
-              } else {
-                await clearStoredUser();
-              }
-            } else if (storedUser.authType === 'apple') {
-              setUser(storedUser);
-              await rcLogIn(storedUser.userId);
-            } else {
-              await clearStoredUser();
-            }
-          }
+          setIsAppleSignInAvailable(await AppleAuth.isAvailableAsync());
+        }
+      } catch {}
+      try {
+        const restored = await restoreSession();
+        if (restored && 'user' in restored) {
+          await startSession(restored.user);
+        } else if (restored) {
+          await clearStoredUser();
+          setAuthError(restored.error);
         }
       } catch {}
       setIsLoading(false);
     })();
-  }, []);
+  }, [startSession]);
 
   const signInWithApple = useCallback(async () => {
     setAuthError(null);
+    if (Platform.OS !== 'ios') {
+      setAuthError('Apple Sign In requires iOS. Use email to sign in on this device.');
+      return;
+    }
+
+    let credential;
     try {
-      if (Platform.OS !== 'ios') {
-        setAuthError('Apple Sign In requires iOS. Use email to sign in on this device.');
+      const AppleAuth = await import('expo-apple-authentication');
+      credential = await AppleAuth.signInAsync({
+        requestedScopes: [
+          AppleAuth.AppleAuthenticationScope.FULL_NAME,
+          AppleAuth.AppleAuthenticationScope.EMAIL,
+        ],
+      });
+    } catch (e: any) {
+      if (e?.code === 'ERR_REQUEST_CANCELED') return;
+      setAuthError('Apple Sign In failed. Please try again.');
+      return;
+    }
+    if (!credential.identityToken) {
+      setAuthError('Apple did not return a sign-in token. Please try again.');
+      return;
+    }
+
+    try {
+      const { ok, data } = await postJson('/api/auth/apple', { identityToken: credential.identityToken });
+      if (!ok || !data.token) {
+        setAuthError(data.error || 'The server could not complete Apple Sign In. Please try again.');
         return;
       }
-      if (Platform.OS === 'ios') {
-        const AppleAuth = await import('expo-apple-authentication');
-        const credential = await AppleAuth.signInAsync({
-          requestedScopes: [
-            AppleAuth.AppleAuthenticationScope.FULL_NAME,
-            AppleAuth.AppleAuthenticationScope.EMAIL,
-          ],
-        });
-        const _p = await fetchExt(credential.user);
-
-        let appleToken: string | undefined;
-        if (credential.identityToken) {
-          try {
-            const base = getApiUrl();
-            const appleUrl = new URL('/api/auth/apple', base).toString();
-            const appleRes = await fetch(appleUrl, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'expo-platform': Platform.OS },
-              body: JSON.stringify({ identityToken: credential.identityToken }),
-            });
-            const appleData = await appleRes.json();
-            if (appleData.token) appleToken = appleData.token;
-          } catch {}
-        }
-
-        const authUser: AuthUser = {
-          userId: credential.user,
-          email: credential.email || null,
-          fullName: credential.fullName
-            ? [credential.fullName.givenName, credential.fullName.familyName].filter(Boolean).join(' ') || null
-            : null,
-          authType: 'apple',
-          token: appleToken,
-          _p,
-        };
-        await storeUser(authUser);
-        setUser(authUser);
-        await rcLogIn(authUser.userId);
-      }
-    } catch (e: any) {
-      if (e.code === 'ERR_REQUEST_CANCELED') return;
-      setAuthError('Apple Sign In failed. Please try again.');
+      // A server without the `_p` field in this reply needs the separate check.
+      const access = typeof data._p === 'boolean' ? data._p : await fetchExt(data.token, credential.user);
+      await startSession({
+        userId: credential.user,
+        email: credential.email || null,
+        fullName: credential.fullName
+          ? [credential.fullName.givenName, credential.fullName.familyName].filter(Boolean).join(' ') || null
+          : null,
+        authType: 'apple',
+        token: data.token,
+        _p: access === true,
+      });
+    } catch (e) {
+      setAuthError(requestErrorMessage(e));
     }
-  }, []);
+  }, [startSession]);
 
   const signInWithEmail = useCallback(async (email: string, password: string) => {
     setAuthError(null);
     try {
-      const base = getApiUrl();
-      const url = new URL('/api/auth/login', base).toString();
-      const res = await fetchWithTimeout(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'expo-platform': Platform.OS },
-        body: JSON.stringify({ email, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
+      const { ok, data } = await postJson('/api/auth/login', { email, password });
+      if (!ok || !data.token || !data.user) {
         setAuthError(data.error || 'Sign in failed. Please try again.');
         return;
       }
-      const authUser: AuthUser = { ...data.user, authType: 'email', token: data.token, _p: !!data.user._p };
-      await storeUser(authUser);
-      setUser(authUser);
-      await rcLogIn(authUser.userId);
-    } catch (e: any) {
-      setAuthError(e?.name === 'TimeoutError'
-        ? 'The server took too long to respond. Please try again.'
-        : 'Network error. Please check your connection and try again.');
+      await startSession({ ...data.user, authType: 'email', token: data.token, _p: !!data.user._p });
+    } catch (e) {
+      setAuthError(requestErrorMessage(e));
     }
-  }, []);
+  }, [startSession]);
 
   const registerWithEmail = useCallback(async (email: string, password: string, username?: string, k?: string) => {
     setAuthError(null);
     try {
-      const base = getApiUrl();
-      const url = new URL('/api/auth/register', base).toString();
-      const body: any = { email, password, username };
-      if (k) body.k = k;
-      const res = await fetchWithTimeout(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'expo-platform': Platform.OS },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) {
+      const { ok, data } = await postJson('/api/auth/register', { email, password, username, ...(k ? { k } : {}) });
+      if (!ok || !data.token || !data.user) {
         setAuthError(data.error || 'Registration failed. Please try again.');
         return;
       }
-      const authUser: AuthUser = { ...data.user, authType: 'email', token: data.token, _p: !!data.user._p };
-      await storeUser(authUser);
-      setUser(authUser);
-      await rcLogIn(authUser.userId);
-    } catch (e: any) {
-      setAuthError(e?.name === 'TimeoutError'
-        ? 'The server took too long to respond. Please try again.'
-        : 'Network error. Please check your connection and try again.');
+      await startSession({ ...data.user, authType: 'email', token: data.token, _p: !!data.user._p });
+      if (data.codeRejected) {
+        Alert.alert('Invite code not applied', "Your account is ready, but that invite code wasn't accepted. You can try it again in Eden's settings.");
+      }
+    } catch (e) {
+      setAuthError(requestErrorMessage(e));
     }
-  }, []);
+  }, [startSession]);
 
-  const redeemCode = useCallback(async (code: string): Promise<boolean> => {
-    if (!user) return false;
+  const redeemCode = useCallback(async (code: string): Promise<string | null> => {
+    if (!user?.token) return 'Sign out and back in, then try the code again.';
     try {
-      const id = (user.email || user.userId).toLowerCase().trim();
-      const base = getApiUrl();
-      const url = new URL('/api/sys/key', base).toString();
-      const res = await fetchWithTimeout(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ k: code, id }),
-      });
-      const data = await res.json();
-      if (data.ok) {
+      const { ok, status, data } = await postJson('/api/sys/key', { k: code, id: legacyId(user.email || user.userId) }, user.token);
+      if (ok && data.ok) {
         const updated = { ...user, _p: true };
         await storeUser(updated);
-        setUser(updated);
-        return true;
+        setUser(current => (current?.userId === updated.userId ? { ...current, _p: true } : current));
+        return null;
       }
-    } catch {}
-    return false;
+      if (ok) return "That code isn't right.";
+      if (status === 401) return 'Your session has ended. Sign out and back in, then try the code again.';
+      return data.error || 'Could not check that code right now. Please try again.';
+    } catch (e) {
+      return requestErrorMessage(e);
+    }
   }, [user]);
 
   const signOut = useCallback(async () => {
-    await rcLogOut();
-    await clearStoredUser();
     setUser(null);
+    syncRevenueCat(null);
+    await clearStoredUser();
   }, []);
 
   const clearAuthError = useCallback(() => setAuthError(null), []);

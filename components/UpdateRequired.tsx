@@ -20,8 +20,9 @@ export function UpdateRequired() {
   const insets = useSafeAreaInsets();
   const { recheckConfig } = useAppConfig();
   const [linkError, setLinkError] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
   const recheckRef = useRef(recheckConfig);
-  recheckRef.current = recheckConfig;
+  useEffect(() => { recheckRef.current = recheckConfig; }, [recheckConfig]);
 
   useEffect(() => {
     const interval = setInterval(() => {
@@ -33,13 +34,20 @@ export function UpdateRequired() {
   // Liv's decision (Dec 23, 2026): the APK is not a distribution channel.
   // Updates come only from the App Store. On any non-iOS internal test build
   // the button re-checks the version gate instead of opening an APK link.
-  function handleUpdate() {
+  async function handleUpdate() {
     if (Platform.OS === 'ios') {
       Linking.openURL(getAppStoreUrl()).catch(() => {
         setLinkError('Could not open the App Store. Search for "EdenMux" in the App Store to update.');
       });
     } else {
-      void recheckRef.current();
+      setLinkError(null);
+      setChecking(true);
+      const reached = await recheckRef.current();
+      // If this version is allowed again, this screen has already gone away.
+      setChecking(false);
+      setLinkError(reached
+        ? 'This build is still out of date. Install a newer internal build.'
+        : 'Could not reach the server. Check your connection and try again.');
     }
   }
 
@@ -61,8 +69,9 @@ export function UpdateRequired() {
         <Pressable
           style={({ pressed }) => [styles.button, pressed && styles.buttonPressed]}
           onPress={handleUpdate}
+          disabled={checking}
         >
-          <Text style={styles.buttonText}>{buttonLabel}</Text>
+          <Text style={styles.buttonText}>{checking ? 'Checking…' : buttonLabel}</Text>
         </Pressable>
       </View>
     </View>

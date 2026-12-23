@@ -52,14 +52,15 @@ interface AppConfigContextType {
   config: AppConfig;
   isLoaded: boolean;
   isUpdateRequired: boolean;
-  recheckConfig: () => Promise<void>;
+  /** Resolves to false when the server couldn't be reached. */
+  recheckConfig: () => Promise<boolean>;
 }
 
 const AppConfigContext = createContext<AppConfigContextType>({
   config: DEFAULT_CONFIG,
   isLoaded: false,
   isUpdateRequired: false,
-  recheckConfig: async () => {},
+  recheckConfig: async () => false,
 });
 
 export function AppConfigProvider({ children }: { children: React.ReactNode }) {
@@ -69,14 +70,22 @@ export function AppConfigProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     fetchConfig();
+    // The free server tier can take a minute to wake up. Open with the defaults
+    // rather than hold a blank screen; the real config applies when it arrives.
+    const timer = setTimeout(() => setIsLoaded(true), 5000);
+    return () => clearTimeout(timer);
   }, []);
 
-  async function fetchConfig() {
+  async function fetchConfig(): Promise<boolean> {
     try {
       const res = await apiRequest('GET', '/api/config');
       if (res.ok) {
-        const data = await res.json() as AppConfig;
-        setConfig(data);
+        const data = await res.json() as Partial<AppConfig>;
+        setConfig({
+          features: { ...DEFAULT_CONFIG.features, ...data.features },
+          eden: { ...DEFAULT_CONFIG.eden, ...data.eden },
+          app: { ...DEFAULT_CONFIG.app, ...data.app },
+        });
 
         const minimumVersion = data.app?.minimumVersion;
         if (minimumVersion && Platform.OS !== 'web') {
@@ -91,8 +100,10 @@ export function AppConfigProvider({ children }: { children: React.ReactNode }) {
           setIsUpdateRequired(false);
         }
       }
+      return true;
     } catch {
       // Network failure: leave isUpdateRequired as-is rather than flip-flopping on a flaky connection.
+      return false;
     } finally {
       setIsLoaded(true);
     }

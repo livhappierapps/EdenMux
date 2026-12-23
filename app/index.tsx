@@ -126,12 +126,15 @@ function TerminalView() {
     AsyncStorage.setItem(APPLE_NOTICE_KEY, 'true').catch(() => {});
   }, []);
 
-  const errorCountRef = useRef(0);
+  // Only a new error in the tab being used should bring Eden up. Switching tabs
+  // or restoring saved ones is not a new error.
+  const seenErrorRef = useRef<{ session: string; count: number } | null>(null);
   useEffect(() => {
-    const errorCount = activeSession.lines.filter(l => l.type === 'error').length;
-    if (errorCount > errorCountRef.current) triggerError();
-    errorCountRef.current = errorCount;
-  }, [activeSession.lines]);
+    const count = activeSession.lines.filter(l => l.type === 'error').length;
+    const seen = seenErrorRef.current;
+    if (seen?.session === activeSession.id && count > seen.count) triggerError();
+    seenErrorRef.current = { session: activeSession.id, count };
+  }, [activeSession.id, activeSession.lines, triggerError]);
 
   const webTopInset = Platform.OS === 'web' ? 67 : 0;
   const webBottomInset = Platform.OS === 'web' ? 34 : 0;
@@ -165,10 +168,6 @@ function TerminalView() {
   const shellDotColor = shellMode
     ? (shellConnected ? tc.success || '#4ade80' : tc.rose)
     : tc.accent;
-
-  const shellDotTitle = shellMode
-    ? (shellConnected ? 'Linux shell active' : 'Connecting...')
-    : 'Local shell';
 
   return (
     <View style={[styles.container, { backgroundColor: tc.bg }]}>

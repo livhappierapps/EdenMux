@@ -7,7 +7,7 @@ import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   useTheme, useTerminalColors, THEMES,
-  BUNDLE_PRODUCT_ID, METALLIC_BUNDLE_PRODUCT_ID,
+  BUNDLE_PRODUCT_ID, METALLIC_BUNDLE_PRODUCT_ID, CORE_UNLOCK_ENTITLEMENT_ID,
 } from '@/lib/theme-context';
 import { useSubscription, PAID_THEME_IDS } from '@/lib/revenuecat';
 import { useAuth } from '@/lib/auth-context';
@@ -142,7 +142,15 @@ export default function ThemeShop({ visible, onClose }: Props) {
     setTimeout(() => setStatusMsg(null), 3500);
   };
 
+  // The store handles one purchase or restore at a time.
+  const storeBusy = () => {
+    if (!purchasingId && !isRestoring) return false;
+    showStatus('Still working on the last request. One moment.');
+    return true;
+  };
+
   const handleBuyTheme = async (id: string) => {
+    if (storeBusy()) return;
     const themeData = THEMES[id];
     if (!themeData?.rcProductId) {
       showStatus('This theme is not for sale right now.');
@@ -164,6 +172,7 @@ export default function ThemeShop({ visible, onClose }: Props) {
   };
 
   const handleBuyBundle = async (bundleProductId: string, themeIds: string[], label: string) => {
+    if (storeBusy()) return;
     const pkg = getPackageForProductId(bundleProductId);
     if (!pkg) { showStatus(`${label} not available. Try restoring purchases.`); return; }
     setPurchasingId(bundleProductId);
@@ -179,6 +188,7 @@ export default function ThemeShop({ visible, onClose }: Props) {
   };
 
   const handleRestore = async () => {
+    if (storeBusy()) return;
     try {
       const info = await restore();
       const active = info.entitlements.active ?? {};
@@ -187,8 +197,10 @@ export default function ThemeShop({ visible, onClose }: Props) {
         const entId = THEMES[id]?.rcEntitlementId;
         if (entId && entId in active) nowUnlocked.push(id);
       }
-      if (nowUnlocked.length > 0) {
-        unlockThemes(nowUnlocked);
+      if (nowUnlocked.length > 0) unlockThemes(nowUnlocked);
+      if (CORE_UNLOCK_ENTITLEMENT_ID in active) {
+        showStatus('Core restored. All themes are unlocked! ✦');
+      } else if (nowUnlocked.length > 0) {
         showStatus(`Restored ${nowUnlocked.length} theme(s)! ✦`);
       } else {
         showStatus('No previous purchases found.');
